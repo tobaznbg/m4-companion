@@ -1097,6 +1097,7 @@ local function collectStock()
     local nT = t and math.min(left, t.n) or 0
     put(group("transit", "Transit", "Interface\\Icons\\INV_Letter_15", "ah"), s, nT,
       nT > 0 and t.value * nT / t.n or nil, "verkauft – das Gold kommt mit der Post")
+    if t and nT > 0 then t.placed = (t.placed or 0) + nT end
     left = left - nT
     local nA = l and math.min(left, l.n) or 0
     put(group("auction", "Lfd. Auktionen", "Interface\\Icons\\INV_Hammer_15", "ah"), s, nA,
@@ -1124,6 +1125,16 @@ local function collectStock()
       put(group("auction", "Lfd. Auktionen", "Interface\\Icons\\INV_Hammer_15", "ah"),
         { itemId = id, units = rest, cost = 0, unitCost = 0, name = ns.ItemName and ns.ItemName(id) or nil },
         rest, l.value * rest / l.n, "eingestellt – Beute oder ohne bekannten Einkauf")
+    end
+  end
+  -- every other sold auction (loot, or bought before the ledger: no known cost) is in "Transit" too, at cost 0 -
+  -- 29.11.2026: sold loot (Beute) never showed, AH Transit stayed 0 while the auction list said "Verkauft"
+  for id, t in pairs(transit) do
+    local rest = t.n - (t.placed or 0)
+    if rest > 0 then
+      put(group("transit", "Transit", "Interface\\Icons\\INV_Letter_15", "ah"),
+        { itemId = id, units = rest, cost = 0, unitCost = 0, name = ns.ItemName and ns.ItemName(id) or nil },
+        rest, t.value * rest / t.n, "verkauft – Beute oder ohne bekannten Einkauf, das Gold kommt mit der Post")
     end
   end
   -- empty location groups out
