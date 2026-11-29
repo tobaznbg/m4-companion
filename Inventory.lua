@@ -66,6 +66,30 @@ local function itemClass(itemID)
   return classID, equipLoc, subclassID
 end
 
+-- Profession tools: kept, never sold (rods, hammers, pick, knife, spanner, ...).
+local TOOLS = {
+  [6218] = true, [6339] = true, [11130] = true, [11145] = true, [16207] = true, -- runed rods
+  [2901] = true, [5956] = true, [7005] = true, [6219] = true, [10498] = true, -- pick, hammer, knife, spanner, micro-adjustor
+  [9149] = true, [4471] = true, [285280] = true, -- philosopher's stone, flint and tinder, mithril smith hammer (Forever)
+}
+
+-- Locked containers (lockboxes, footlockers): the tooltip reads "Verschlossen" (LOCKED).
+-- Cached per item; not cached while the client has not loaded the item yet.
+local lockedCache = {}
+local function isLocked(itemID)
+  if lockedCache[itemID] ~= nil then return lockedCache[itemID] end
+  local get = C_TooltipInfo and C_TooltipInfo.GetItemByID
+  local data = get and get(itemID)
+  if not (data and data.lines and #data.lines > 0) then return false end
+  local word = LOCKED or "Verschlossen"
+  local found = false
+  for _, line in ipairs(data.lines) do
+    if line.leftText == word then found = true break end
+  end
+  lockedCache[itemID] = found
+  return found
+end
+
 -- Recommendation for one stack: action, reason, revenue per unit.
 function Inventory.Advise(itemID, entry)
   local item = ns.Item(itemID)
@@ -76,6 +100,8 @@ function Inventory.Advise(itemID, entry)
 
   -- Openable items (clams, chests, lockboxes): open them yourself, no sale advice.
   if entry.loot then return "behalten", "selbst öffnen", 0, vendor end
+  if isLocked(itemID) then return "behalten", "verschlossen: knacken lassen", 0, vendor end
+  if TOOLS[itemID] then return "behalten", "Werkzeug", 0, vendor end
   if entry.q == 0 then return "Händler", "grau", vendor, vendor end
   -- Forever's intercepted crates are filled and turned in for Merchant's Favor.
   if itemID >= 248682 and itemID <= 248713 then return "behalten", "Kiste: füllen für Händlergunst", 0, vendor end

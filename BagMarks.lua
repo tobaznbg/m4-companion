@@ -1,5 +1,5 @@
 -- BagMarks: small markers on the bag slots of the game's own bag windows.
---   quest items  violet tint and "Q"
+--   quest items  bright violet border and "Q" (no tint over the icon)
 --   sell on AH   green "AH"
 --   sell to vendor  beige "H"
 -- Items can't be hidden by an addon; marking is what is possible.
@@ -12,12 +12,28 @@ local COLORS = {
   vendor = { 0.85, 0.79, 0.64 },
 }
 
+-- The quest frame: a bright violet border around the slot (2 px), the icon itself stays clear.
+local function questFrame(button)
+  local f = CreateFrame("Frame", nil, button)
+  f:SetAllPoints()
+  f:SetFrameLevel(button:GetFrameLevel() + 2)
+  local r, g, b = 0.72, 0.42, 1
+  for _, e in ipairs({ { "TOPLEFT", "TOPRIGHT", "h" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "h" },
+    { "TOPLEFT", "BOTTOMLEFT", "v" }, { "TOPRIGHT", "BOTTOMRIGHT", "v" } }) do
+    local t = f:CreateTexture(nil, "OVERLAY", nil, 7)
+    t:SetColorTexture(r, g, b, 1)
+    t:SetPoint(e[1])
+    t:SetPoint(e[2])
+    if e[3] == "h" then t:SetHeight(2) else t:SetWidth(2) end
+  end
+  f:Hide()
+  return f
+end
+
 local function marker(button)
   if button.cfMark then return button.cfMark end
   local m = {}
-  m.tint = button:CreateTexture(nil, "OVERLAY", nil, 6)
-  m.tint:SetAllPoints()
-  m.tint:SetColorTexture(COLORS.quest[1], COLORS.quest[2], COLORS.quest[3], 0.28)
+  m.tint = questFrame(button)
   m.text = button:CreateFontString(nil, "OVERLAY")
   m.text:SetFont("Fonts\\ARIALN.TTF", 11, "OUTLINE")
   m.text:SetPoint("TOPLEFT", 2, -2)

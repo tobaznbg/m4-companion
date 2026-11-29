@@ -515,7 +515,7 @@ local function build(p)
   local list = CreateFrame("Frame", nil, p)
   list:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -2)
   list:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, -2)
-  list:SetHeight(236) -- five recipes
+  list:SetHeight(282) -- six recipes
   -- column heads over their fields (bar x = row x - 26 for the scroll bar): Material right-
   -- aligned like its amounts, Angebot and Preis centered over the switch and the coin boxes
   local function colHead(text, point, x)
@@ -667,21 +667,34 @@ end
 -- Requests -----------------------------------------------------------------------------------
 -- Every whisper is a request (decided 27 Nov 2026): a side tab right of the window (like the
 -- profession window's) counts the open ones, its green frame blinks while one is new; a click
--- opens the list beside it with per request "In Arbeit",
--- "Erledigt", "Ablehnen" (only the state; nothing is whispered back). Open ones on top, then
--- the done ones, the declined ones at the bottom under "Abgelehnt". A click on the name
--- whispers the player. Further whispers of a player with an open request go into it.
--- ns.db.shop.requests = { { from, text, t, t0 (first whisper), booked (Handelsbuch entry time),
---   status = "neu"/"arbeit"/"erledigt"/"abgelehnt" }… },
--- newest first; finished ones older than a day are dropped.
-local MAX_STORED = 30
-local LIST_H = 6 * 78 -- room for the rows in the list (as high as the window)
+-- opens the list beside it with per request "In Arbeit", "Erledigt", "Ablehnen" (only the
+-- state; nothing is whispered back). Three views behind tabs at the bottom (29 Nov 2026):
+-- "Offen" (new and in work), "Archiv" (done) and the trash can (declined). Each request shows
+-- its whispers one under the other; "in Arbeit" is framed bright yellow, done green, declined
+-- red. A click on the name whispers the player. Further whispers of a player with an open
+-- request go into it.
+-- ns.db.shop.requests = { { from, text (whispers joined by " · "), t, t0 (first whisper),
+--   booked (Handelsbuch entry time), status = "neu"/"arbeit"/"erledigt"/"abgelehnt" }… },
+-- newest first; done ones are kept 30 days, declined ones 7.
+local MAX_STORED = 100
+local KEEP = { erledigt = 30 * 86400, abgelehnt = 7 * 86400 }
+local SEP = " · "
+local ROW_W = 262 -- the scroll box's width (panel 300 - 8 left - 30 scroll bar)
 local STATUS = {
   neu = { "neu", "|cff5fd38d" },
   arbeit = { "in Arbeit", "|cffffd100" },
-  erledigt = { "erledigt", MUTED },
-  abgelehnt = { "abgelehnt", MUTED },
+  erledigt = { "erledigt", "|cff5fd38d" },
+  abgelehnt = { "abgelehnt", "|cffff6b6b" },
 }
+-- row look per status: background and frame color, frame thickness
+local LOOK = {
+  neu = { bg = { 1, 1, 1, 0.05 }, edge = { 1, 1, 1, 0.15 }, size = 1 },
+  arbeit = { bg = { 1, 0.82, 0, 0.22 }, edge = { 1, 0.85, 0.1, 1 }, size = 2 },
+  erledigt = { bg = { 0.2, 0.8, 0.35, 0.14 }, edge = { 0.3, 0.9, 0.45, 0.8 }, size = 1 },
+  abgelehnt = { bg = { 0.9, 0.2, 0.2, 0.14 }, edge = { 1, 0.35, 0.35, 0.8 }, size = 1 },
+}
+local VIEW_OF = { neu = "open", arbeit = "open", erledigt = "archiv", abgelehnt = "muell" }
+local EMPTY = { open = "Keine offenen Anfragen", archiv = "Archiv leer", muell = "Papierkorb leer" }
 local bubble, panel
 
 local function requests()
@@ -689,8 +702,8 @@ local function requests()
   s.requests = s.requests or {}
   local keep = {}
   for _, r in ipairs(s.requests) do
-    local done = r.status == "erledigt" or r.status == "abgelehnt"
-    if not (done and time() - (r.t or 0) > 86400) then keep[#keep + 1] = r end
+    local limit = KEEP[r.status]
+    if not (limit and time() - (r.t or 0) > limit) then keep[#keep + 1] = r end
   end
   s.requests = keep
   return keep
@@ -728,24 +741,55 @@ local function ago(t)
   local s = math.max(0, time() - (t or 0))
   if s < 60 then return "gerade" end
   if s < 3600 then return string.format("vor %d min", math.floor(s / 60)) end
-  return string.format("vor %d h", math.floor(s / 3600))
+  if s < 86400 then return string.format("vor %d h", math.floor(s / 3600)) end
+  return string.format("vor %d T", math.floor(s / 86400))
+end
+
+-- the whispers of a request, one per line
+local function conversation(text)
+  local parts = {}
+  for part in ((text or "") .. SEP):gmatch("(.-)" .. SEP) do
+    if part ~= "" then parts[#parts + 1] = part end
+  end
+  return table.concat(parts, "\n")
 end
 
 local refreshRequests
+
+local function edges(row)
+  row.edges = {}
+  for _, e in ipairs({ { "TOPLEFT", "TOPRIGHT", "h" }, { "BOTTOMLEFT", "BOTTOMRIGHT", "h" },
+    { "TOPLEFT", "BOTTOMLEFT", "v" }, { "TOPRIGHT", "BOTTOMRIGHT", "v" } }) do
+    local t = row:CreateTexture(nil, "BORDER")
+    t:SetPoint(e[1])
+    t:SetPoint(e[2])
+    t.dir = e[3]
+    row.edges[#row.edges + 1] = t
+  end
+end
+
+local function styleRow(row, status)
+  local look = LOOK[status] or LOOK.neu
+  row.bg:SetColorTexture(unpack(look.bg))
+  for _, t in ipairs(row.edges) do
+    t:SetColorTexture(unpack(look.edge))
+    if t.dir == "h" then t:SetHeight(look.size) else t:SetWidth(look.size) end
+  end
+end
 
 local function requestRow(i)
   panel.rows = panel.rows or {}
   local row = panel.rows[i]
   if row then return row end
-  row = CreateFrame("Frame", nil, panel) -- placed by refreshRequests
-  row:SetHeight(74)
-  local bg = row:CreateTexture(nil, "BACKGROUND")
-  bg:SetAllPoints()
-  bg:SetColorTexture(1, 1, 1, 0.05)
+  row = CreateFrame("Frame", nil, panel.child) -- placed by refreshRequests
+  row:SetSize(ROW_W, 74)
+  row.bg = row:CreateTexture(nil, "BACKGROUND")
+  row.bg:SetAllPoints()
+  edges(row)
   -- the name: a click whispers the player
   row.name = CreateFrame("Button", nil, row)
-  row.name:SetPoint("TOPLEFT", 6, -4)
-  row.name:SetSize(150, 16)
+  row.name:SetPoint("TOPLEFT", 6, -5)
+  row.name:SetSize(140, 16)
   row.nameText = row.name:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   row.nameText:SetAllPoints()
   row.nameText:SetJustifyH("LEFT")
@@ -759,22 +803,22 @@ local function requestRow(i)
   end)
   row.name:SetScript("OnLeave", function() GameTooltip:Hide() end)
   row.state = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  row.state:SetPoint("TOPRIGHT", -6, -6)
+  row.state:SetPoint("TOPRIGHT", -6, -7)
+  -- the whispers, one per line
   row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  row.text:SetPoint("TOPLEFT", 6, -22)
-  row.text:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+  row.text:SetPoint("TOPLEFT", 6, -24)
+  row.text:SetWidth(ROW_W - 12)
   row.text:SetJustifyH("LEFT")
   row.text:SetJustifyV("TOP")
-  row.text:SetHeight(26)
   row.text:SetWordWrap(true)
-  if row.text.SetMaxLines then row.text:SetMaxLines(2) end
+  row.text:SetSpacing(2)
   row.buttons = {}
   local x = 0
   for _, b in ipairs({ { "arbeit", "In Arbeit", 80 }, { "erledigt", "Erledigt", 72 }, { "abgelehnt", "Ablehnen", 76 } }) do
     local ok, btn = pcall(CreateFrame, "Button", nil, row, "UIPanelButtonTemplate")
     if not ok then btn = CreateFrame("Button", nil, row) end
     btn:SetSize(b[3], 18)
-    btn:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6 + x, 4)
+    btn:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6 + x, 5)
     if GameFontHighlightSmall then btn:SetNormalFontObject(GameFontHighlightSmall) end
     btn:SetText(b[2])
     btn:SetScript("OnClick", function()
@@ -804,49 +848,57 @@ refreshRequests = function()
   if type(sel) == "table" then sel:SetShown(panel and panel:IsShown() or false) end
   if bubble.SetChecked then pcall(bubble.SetChecked, bubble, panel and panel:IsShown() or false) end
   if not (panel and panel:IsShown()) then return end
-  -- order: open (newest first), then done, then the declined ones under their own heading
-  local rank = { neu = 1, arbeit = 1, erledigt = 2, abgelehnt = 3 }
-  local sorted = {}
-  for _, r in ipairs(list) do sorted[#sorted + 1] = r end
-  table.sort(sorted, function(a, b)
-    local ra, rb = rank[a.status] or 1, rank[b.status] or 1
-    if ra ~= rb then return ra < rb end
+  local view = panel.view or "open"
+  -- the tabs: counts and the chosen one
+  local counts = { open = 0, archiv = 0, muell = 0 }
+  for _, r in ipairs(list) do
+    local v = VIEW_OF[r.status] or "open"
+    counts[v] = counts[v] + 1
+  end
+  panel.tabs.open:SetText(string.format("Offen (%d)", counts.open))
+  panel.tabs.archiv:SetText(string.format("Archiv (%d)", counts.archiv))
+  panel.tabs.muell.count:SetText(counts.muell > 0 and tostring(counts.muell) or "")
+  for key, tab in pairs(panel.tabs) do
+    if key == view then tab:LockHighlight() else tab:UnlockHighlight() end
+    if tab.mark then tab.mark:SetShown(key == view) end
+  end
+  panel.clear:SetShown(view ~= "open")
+  panel.viewTitle:SetText(view == "archiv" and "Archiv – erledigt" or (view == "muell" and "Papierkorb – abgelehnt" or ""))
+  -- the requests of the view, newest first (in the open ones those in work on top)
+  local shown = {}
+  for _, r in ipairs(list) do
+    if (VIEW_OF[r.status] or "open") == view then shown[#shown + 1] = r end
+  end
+  table.sort(shown, function(a, b)
+    local wa, wb = a.status == "arbeit", b.status == "arbeit"
+    if wa ~= wb then return wa end
     return (a.t or 0) > (b.t or 0)
   end)
-  local y, used, headShown = panel.rowsTop or -48, 0, false
-  local bottom = (panel.rowsTop or -48) - LIST_H
-  for _, req in ipairs(sorted) do
-    if req.status == "abgelehnt" and not headShown then
-      if y - 22 - 74 < bottom then break end
-      panel.declinedHead:ClearAllPoints()
-      panel.declinedHead:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, y - 4)
-      panel.declinedHead:Show()
-      headShown = true
-      y = y - 22
-    end
-    if y - 74 < bottom then break end
-    used = used + 1
-    local row = requestRow(used)
+  local y = 0
+  for i, req in ipairs(shown) do
+    local row = requestRow(i)
     row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, y)
-    row:SetPoint("RIGHT", panel, "RIGHT", -10, 0)
+    row:SetPoint("TOPLEFT", panel.child, "TOPLEFT", 0, -y)
     row.req = req
     local st = STATUS[req.status] or STATUS.neu
-    local done = req.status == "erledigt" or req.status == "abgelehnt"
-    row.nameText:SetText((done and MUTED or "") .. (Ambiguate and Ambiguate(req.from, "short") or req.from)
-      .. (done and "|r" or ""))
+    row.nameText:SetText(Ambiguate and Ambiguate(req.from, "short") or req.from)
     row.state:SetText(st[2] .. st[1] .. "|r  " .. MUTED .. ago(req.t) .. "|r")
-    row.text:SetText((done and MUTED or "") .. (req.text or "") .. (done and "|r" or ""))
+    row.text:SetText(conversation(req.text))
+    local h = math.ceil(row.text:GetStringHeight() or 13)
+    local rowH = 24 + h + 8 + 18 + 5
+    row:SetHeight(rowH)
+    styleRow(row, req.status)
     for key, btn in pairs(row.buttons) do btn:SetEnabled(req.status ~= key) end
     row:Show()
-    y = y - 78
+    y = y + rowH + 4
   end
-  if not headShown then panel.declinedHead:Hide() end
-  for i = used + 1, #(panel.rows or {}) do
+  panel.child:SetHeight(math.max(1, y))
+  for i = #shown + 1, #(panel.rows or {}) do
     panel.rows[i].req = nil
     panel.rows[i]:Hide()
   end
-  panel.empty:SetShown(#list == 0)
+  panel.empty:SetText(EMPTY[view])
+  panel.empty:SetShown(#shown == 0)
 end
 Shop.RefreshRequests = function() ns.Safe(refreshRequests) end
 
@@ -903,12 +955,14 @@ local function createRequests()
   end)
   bubble:Show()
 
-  -- the list beside the window
+  -- the list beside the window, as high as the window
   local ok, p = pcall(CreateFrame, "Frame", nil, f, "BasicFrameTemplateWithInset")
   if not ok then p = CreateFrame("Frame", nil, f) end
   panel = p
-  p:SetSize(300, 58 + LIST_H)
+  p.view = "open"
+  p:SetWidth(300)
   p:SetPoint("TOPLEFT", f, "TOPRIGHT", 48, -10) -- right of the tab
+  p:SetPoint("BOTTOMLEFT", f, "BOTTOMRIGHT", 48, 10)
   p:SetFrameStrata(f:GetFrameStrata())
   if not ok then
     local bg = p:CreateTexture(nil, "BACKGROUND")
@@ -918,35 +972,108 @@ local function createRequests()
   local title = rawget(p, "TitleText") or p:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   if not rawget(p, "TitleText") then title:SetPoint("TOP", 0, -6) end
   title:SetText("Anfragen")
-  p.empty = p:CreateFontString(nil, "OVERLAY", "GameFontDisable")
-  p.empty:SetPoint("TOP", 0, -60)
-  p.empty:SetText("Keine Anfragen")
-  p.declinedHead = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  p.declinedHead:SetText("Abgelehnt")
-  p.declinedHead:Hide()
-  -- finished ones away
+  p.viewTitle = p:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  p.viewTitle:SetPoint("TOPLEFT", 12, -31)
+
+  -- the archive or the trash emptied (the Handelsbuch entries of done ones stay)
   local okC, clear = pcall(CreateFrame, "Button", nil, p, "UIPanelButtonTemplate")
   if not okC then clear = CreateFrame("Button", nil, p) end
-  clear:SetSize(90, 18)
-  clear:SetPoint("TOPLEFT", 8, -26)
-  clear:SetText("Aufräumen")
+  clear:SetSize(70, 18)
+  clear:SetPoint("TOPRIGHT", -12, -28)
+  clear:SetText("Leeren")
   if GameFontHighlightSmall then clear:SetNormalFontObject(GameFontHighlightSmall) end
   clear:SetScript("OnClick", function()
+    local drop = p.view == "archiv" and "erledigt" or "abgelehnt"
     local keep = {}
     for _, r in ipairs(requests()) do
-      if r.status == "neu" or r.status == "arbeit" then keep[#keep + 1] = r end
+      if r.status ~= drop then keep[#keep + 1] = r end
     end
     db().requests = keep
     refreshRequests()
   end)
   clear:SetScript("OnEnter", function(b)
     GameTooltip:SetOwner(b, "ANCHOR_TOP")
-    GameTooltip:SetText("Erledigte und abgelehnte entfernen")
+    GameTooltip:SetText(p.view == "archiv" and "Archiv leeren" or "Papierkorb leeren")
+    if p.view == "archiv" then
+      GameTooltip:AddLine("Die Aufträge im Handelsbuch bleiben.", 1, 1, 1, true)
+    end
     GameTooltip:Show()
   end)
   clear:SetScript("OnLeave", function() GameTooltip:Hide() end)
-  -- the rows start under the clear button
-  p.rowsTop = -48
+  p.clear = clear
+
+  -- the rows: a scroll box between the head and the tabs at the bottom
+  local okS, scroll = pcall(CreateFrame, "ScrollFrame", nil, p, "UIPanelScrollFrameTemplate")
+  if not okS then scroll = CreateFrame("ScrollFrame", nil, p) end
+  scroll:SetPoint("TOPLEFT", 8, -52)
+  scroll:SetPoint("BOTTOMRIGHT", -30, 40)
+  p.child = CreateFrame("Frame", nil, scroll)
+  p.child:SetSize(ROW_W, 1)
+  scroll:SetScrollChild(p.child)
+  if not okS then
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(sf, delta)
+      local max = math.max(0, p.child:GetHeight() - sf:GetHeight())
+      sf:SetVerticalScroll(math.min(max, math.max(0, sf:GetVerticalScroll() - delta * 40)))
+    end)
+  end
+  p.empty = p:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+  p.empty:SetPoint("TOP", 0, -80)
+
+  -- the tabs at the bottom: Offen, Archiv and the trash can
+  p.tabs = {}
+  local function choose(view)
+    p.view = view
+    scroll:SetVerticalScroll(0)
+    refreshRequests()
+  end
+  local lastTab
+  for _, t in ipairs({ { "open", 100 }, { "archiv", 100 } }) do
+    local okT, b = pcall(CreateFrame, "Button", nil, p, "UIPanelButtonTemplate")
+    if not okT then b = CreateFrame("Button", nil, p) end
+    b:SetSize(t[2], 22)
+    b:SetPoint("BOTTOMLEFT", lastTab or p, lastTab and "BOTTOMRIGHT" or "BOTTOMLEFT", lastTab and 4 or 10, lastTab and 0 or 10)
+    if GameFontHighlightSmall then b:SetNormalFontObject(GameFontHighlightSmall) end
+    b:SetScript("OnClick", function() choose(t[1]) end)
+    -- a gold line under the chosen tab
+    b.mark = b:CreateTexture(nil, "OVERLAY")
+    b.mark:SetColorTexture(1, 0.82, 0, 1)
+    b.mark:SetHeight(2)
+    b.mark:SetPoint("BOTTOMLEFT", 4, -3)
+    b.mark:SetPoint("BOTTOMRIGHT", -4, -3)
+    p.tabs[t[1]] = b
+    lastTab = b
+  end
+  -- the trash can: the declined ones
+  local trash = CreateFrame("Button", nil, p)
+  trash:SetSize(26, 26)
+  trash:SetPoint("BOTTOMRIGHT", p, "BOTTOMRIGHT", -12, 8)
+  local tIcon = trash:CreateTexture(nil, "ARTWORK")
+  tIcon:SetAllPoints()
+  local hasAtlas = C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo("common-icon-delete")
+  if hasAtlas then
+    tIcon:SetAtlas("common-icon-delete")
+  else
+    tIcon:SetTexture("Interface\\Buttons\\UI-GroupLoot-Pass-Up")
+  end
+  trash:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+  trash.count = trash:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+  trash.count:SetPoint("BOTTOMRIGHT", 4, -2)
+  trash.mark = trash:CreateTexture(nil, "OVERLAY")
+  trash.mark:SetColorTexture(1, 0.82, 0, 1)
+  trash.mark:SetHeight(2)
+  trash.mark:SetPoint("BOTTOMLEFT", 0, -3)
+  trash.mark:SetPoint("BOTTOMRIGHT", 0, -3)
+  trash:SetScript("OnClick", function() choose("muell") end)
+  trash:SetScript("OnEnter", function(b)
+    GameTooltip:SetOwner(b, "ANCHOR_TOP")
+    GameTooltip:SetText("Papierkorb")
+    GameTooltip:AddLine("Die abgelehnten Anfragen (7 Tage).", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  trash:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  p.tabs.muell = trash
+
   p:Hide()
   refreshRequests()
 end
@@ -970,7 +1097,7 @@ end)
 
 local function create()
   local NW = ns.NativeWindow
-  window = NW.New({ name = "M4CompanionShop", title = "Marktschreier", icon = Shop.ICON, width = 760 })
+  window = NW.New({ name = "M4CompanionShop", title = "Marktschreier", icon = Shop.ICON, width = 760, height = 620 })
   window:AddTab({ key = "shop", title = "Marktschreier", hidden = true, build = build, onShow = function()
     refresh(true)
     Shop.RefreshRequests() -- the "vor x min" of the requests

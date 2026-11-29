@@ -376,6 +376,50 @@ local function createButton()
   end
   setTabText()
   if PanelTemplates_DeselectTab then pcall(PanelTemplates_DeselectTab, t) end
+  -- while a scan runs: a red light sweeping back and forth over the tab (Knight Rider), the
+  -- head bright, a fading tail behind it; its own frame, so the tab's scripts stay Blizzard's
+  local runner = CreateFrame("Frame", nil, t)
+  runner:SetPoint("BOTTOMLEFT", t, "BOTTOMLEFT", 10, 5)
+  runner:SetPoint("BOTTOMRIGHT", t, "BOTTOMRIGHT", -10, 5)
+  runner:SetHeight(4)
+  runner:SetFrameLevel(t:GetFrameLevel() + 5)
+  local SEG, TAIL, LAG, PERIOD = 16, 6, 0.045, 1.4
+  local lights = {}
+  for i = 0, TAIL do
+    local l = runner:CreateTexture(nil, "OVERLAY")
+    l:SetColorTexture(1, 0.12, 0.05, 1)
+    l:SetBlendMode("ADD")
+    l:SetSize(SEG, i == 0 and 4 or 3)
+    l:SetAlpha(i == 0 and 1 or (1 - i / (TAIL + 1)) * 0.6)
+    lights[i] = l
+  end
+  -- the head's glow: a soft red halo around it
+  local halo = runner:CreateTexture(nil, "ARTWORK")
+  halo:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+  halo:SetBlendMode("ADD")
+  halo:SetVertexColor(1, 0.15, 0.05)
+  halo:SetSize(SEG * 3, 26)
+  local function at(time, span)
+    local phase = (time / PERIOD) % 2
+    local p = phase < 1 and phase or 2 - phase
+    return (1 - math.cos(math.pi * p)) / 2 * span -- slows down at the ends, like KITT
+  end
+  runner:SetScript("OnUpdate", function(self)
+    if not state then
+      self:SetAlpha(0)
+      return
+    end
+    self:SetAlpha(1)
+    local span = math.max(0, self:GetWidth() - SEG)
+    local now = GetTime()
+    for i = 0, TAIL do
+      local l = lights[i]
+      l:ClearAllPoints()
+      l:SetPoint("LEFT", self, "LEFT", at(now - i * LAG, span), 0)
+    end
+    halo:ClearAllPoints()
+    halo:SetPoint("CENTER", lights[0], "CENTER", 0, 0)
+  end)
   t:SetScript("OnClick", function()
     ns.Safe(Scan.Start)
     setTabText()
