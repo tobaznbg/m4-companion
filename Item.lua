@@ -376,9 +376,12 @@ function Item.SellNet(e)
   return vendor, false
 end
 
+-- The cheaper of the merchant (unlimited stock, Merchant.lua) and the auction house: a merchant
+-- that asks far more than the AH (Pyrit, 5g at a Forever vendor) is no way to buy it.
 function Item.BuyCost(e)
-  if e.vendorBuy then return e.vendorBuy, true end
-  return e.now or e.ref, false
+  local ah = e.now or e.ref
+  if e.vendorBuy and (not ah or e.vendorBuy <= ah) then return e.vendorBuy, true end
+  return ah, false
 end
 
 -- Copper for a reagent list { itemID, count, ... } (recipe format), each unit via BuyCost.
