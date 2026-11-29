@@ -1495,6 +1495,106 @@ local function searchItems(index, query)
   return hits
 end
 
+-- "Kisten": every Durotar crate and Craftsman's Writ with its cheapest package (Crates.lua) and
+-- what the turn-in brings per crate and per gold: Ruf (writs) and Marken (Merchant's Favor,
+-- crates). Per group the best value per gold first, its name green; no price: at the bottom.
+local CRATES_ICON = "Interface\\Icons\\INV_Crate_01"
+local function buildCrates(page, w)
+  -- two cards: crates (marks) on top, writs (reputation) below, each with its own columns
+  local H = math.floor((594 - 62 - 6 - 6) / 2)
+  local function section(y, title)
+    local c = card(page, w, 5, y, 664, H, title)
+    c.Title:ClearAllPoints()
+    c.Title:SetPoint("TOPLEFT", 24, -30)
+    return c
+  end
+  local cc = section(-62, "Abgefangene Kisten – Marken")
+  local wc = section(-62 - H - 6, "Handwerksverfügungen – Ruf")
+  -- how the figures come about: a small "?" line right of the top title, the details on mouse-over
+  local note = CreateFrame("Frame", nil, cc)
+  note:SetSize(260, 16)
+  note:SetPoint("RIGHT", cc, "TOPRIGHT", -28, -37)
+  local noteText = note:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  noteText:SetPoint("RIGHT")
+  noteText:SetText("Gesamt = Kiste/Verfügung (AH) + Paket  (?)")
+  note:EnableMouse(true)
+  note:SetScript("OnEnter", function(f)
+    GameTooltip:SetOwner(f, "ANCHOR_BOTTOMLEFT")
+    GameTooltip:SetText("Kisten & Verfügungen")
+    GameTooltip:AddLine("Gesamt: die Kiste bzw. Verfügung selbst im AH (Händler, AH jetzt, sonst Ø) plus das günstigste Paket "
+      .. "nach Datenlage (Herstellen, wenn billiger). Ohne AH-Preis der Kiste/Verfügung zählt nur das Paket. "
+      .. "Welches Paket das ist, zeigt der Tooltip der Kiste.", 1, 1, 1, true)
+    GameTooltip:AddLine("Gegenstände, die beim Aufheben gebunden werden, gibt es nicht im AH: für sie zählen nur die "
+      .. "Materialkosten (Herstellen).", 1, 1, 1, true)
+    GameTooltip:AddLine("Marken: Händlergunst der versiegelten Kiste – Lehrling 5, Geselle 10, Experte 15, Fachmann 20, "
+      .. "Stoffe/Barren/Bauteile doppelt; eine grüne Kiste gibt nochmal das Doppelte (vorher nicht bekannt).", 1, 1, 1, true)
+    GameTooltip:AddLine("Ruf: Verfügungen – Geselle 75, Experte 125, Fachmann 200. Der Rang ist geschätzt aus der Stufe "
+      .. "des Rezepts (unter 150 Geselle, unter 225 Experte), gerechnet für 1 Stück.", 1, 1, 1, true)
+    GameTooltip:AddLine("Kisten geben keinen Ruf, Verfügungen keine Marken. Werte laut WoW-Forever-Guides (Nov 2026).", 0.7, 0.7, 0.7, true)
+    GameTooltip:Show()
+  end)
+  note:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  -- right edges stay inside the scroll box (card width - 30): the last column ends at 626
+  local setCrates = scrollTable(cc, { { "Kiste", 24, "LEFT", 300 },
+    { "Kiste (AH)", 372, "RIGHT" }, { "Paket", 446, "RIGHT" }, { "Gesamt", 520, "RIGHT" },
+    { "Marken", 568, "RIGHT" }, { "Marken/g", 626, "RIGHT" } }, -56)
+  local setWrits = scrollTable(wc, { { "Verfügung", 24, "LEFT", 300 },
+    { "Verfügung (AH)", 372, "RIGHT" }, { "Gegenstand", 446, "RIGHT" }, { "Gesamt", 520, "RIGHT" },
+    { "Ruf", 568, "RIGHT" }, { "Ruf/g", 626, "RIGHT" } }, -56)
+
+  local function perGold(value, cost)
+    if not (value and value > 0 and cost and cost > 0) then return nil end
+    return value / (cost / 10000)
+  end
+  local DASH = MUTED .. "–|r"
+  local function num(v) return v and string.format(v >= 10 and "%.0f" or "%.1f", v) or DASH end
+  local function cash(v) return v and money(v) or DASH end
+
+  function page.Refresh()
+    local C = ns.Crates
+    if not C then setCrates({}); setWrits({}); return end
+    C.Invalidate()
+    local groups = { crate = {}, writ = {} }
+    for _, e in ipairs(C.Overview()) do
+      e.perGold = e.kind == "writ" and perGold(e.rep, e.cost) or perGold(e.favor, e.cost)
+      table.insert(groups[e.kind], e)
+    end
+    for _, list in pairs(groups) do
+      table.sort(list, function(a, b)
+        if (a.perGold ~= nil) ~= (b.perGold ~= nil) then return a.perGold ~= nil end
+        if a.perGold and b.perGold and a.perGold ~= b.perGold then return a.perGold > b.perGold end
+        return a.name < b.name
+      end)
+    end
+    -- crates: the best marks per gold first, its name green
+    local rows = {}
+    for i, e in ipairs(groups.crate) do
+      local short = e.name:gsub("^Abgefangene Kiste: ", "")
+      local name = (i == 1 and e.perGold) and (GREEN .. short .. "|r") or short
+      if e.pending then name = name .. MUTED .. "  lädt …|r"
+      elseif not e.list then name = name .. MUTED .. "  keine Pakete|r" end
+      rows[#rows + 1] = { itemID = e.itemID, icon = iconOf(e.itemID) or CRATES_ICON, name,
+        cash(e.own), cash(e.fill), cash(e.cost), e.favor > 0 and tostring(e.favor) or DASH, num(e.perGold) }
+    end
+    setCrates(rows)
+    -- writs: the best reputation per gold first, its name green
+    rows = {}
+    for i, e in ipairs(groups.writ) do
+      local short = e.name:gsub("^Handwerksverfügung: ", "")
+      local name = (i == 1 and e.perGold) and (GREEN .. short .. "|r") or short
+      name = name .. MUTED .. "  " .. (e.rank or "Rang ?") .. "|r"
+      -- bound on pickup: not in the AH, only made (Crates.lua prices it that way)
+      if e.best and e.best.bop then name = name .. "|cffffb547  gebunden – nur Herstellen|r" end
+      rows[#rows + 1] = { itemID = e.itemID, icon = iconOf(e.itemID) or CRATES_ICON, name,
+        cash(e.own), cash(e.fill), cash(e.cost), e.rep > 0 and tostring(e.rep) or DASH, num(e.perGold) }
+    end
+    setWrits(rows)
+  end
+  if ns.Crates then
+    ns.Crates.OnChange = function() if page:IsVisible() and page.Refresh then page.Refresh() end end
+  end
+end
+
 local function buildSearch(page, w)
   searchPage = page
   local index, withData
@@ -1721,7 +1821,8 @@ local function buildChoices(w)
 end
 
 local function showChoices(key)
-  local withChar, withPeriod = key ~= "gold" and key ~= "search" and key ~= "boxenstopp", key == "overview" or key == "ledger"
+  local withChar, withPeriod = key ~= "gold" and key ~= "search" and key ~= "boxenstopp" and key ~= "crates",
+    key == "overview" or key == "ledger"
   local withHouseChoice = key ~= "gold" and key ~= "boxenstopp"
   choices.char:SetShown(withChar); choices.charLabel:SetShown(withChar)
   choices.house:SetShown(withHouseChoice); choices.houseLabel:SetShown(withHouseChoice)
@@ -1772,6 +1873,11 @@ local function create()
   if ns.Boxenstopp then
     window:AddTab({ key = "boxenstopp", title = "Boxenstopp-Planer", icon = ns.Boxenstopp.ICON, overview = true,
       visible = ns.Boxenstopp.Enabled, build = ns.Boxenstopp.Build, onShow = onTab("boxenstopp") })
+  end
+  -- Durotar crates and Craftsman's Writs: cost, reputation and Merchant's Favor per gold (Crates.lua)
+  if ns.Crates then
+    window:AddTab({ key = "crates", title = "Kisten & Verfügungen", icon = CRATES_ICON, overview = true,
+      build = viewed(buildCrates), onShow = onTab("crates") })
   end
 end
 

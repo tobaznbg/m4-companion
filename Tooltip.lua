@@ -57,8 +57,15 @@ local function recipeCost(rec)
   return cost and cost / (rec[3] or 1)
 end
 
--- Best recipe for the item: a learned one first, then the cheapest. Cached briefly
--- (tooltips are redrawn constantly). Returns { cost, prof, source } or nil.
+-- Recipes with a cooldown (transmutations, Mooncloth): one at a time, no way to make a stack.
+local function hasCooldown(rec)
+  local name = rec[1]
+  return name ~= nil and (name:find("^Transmutieren") ~= nil or name == "Mondstoff")
+end
+
+-- Best recipe for the item: one without a cooldown first, then a learned one, then the
+-- cheapest. Cached briefly (tooltips are redrawn constantly). Returns
+-- { cost, prof, source, learned, cooldown } or nil.
 local cache = {}
 local function crafting(itemID)
   local c = cache[itemID]
@@ -68,8 +75,13 @@ local function crafting(itemID)
     local cost = recipeCost(entry.rec)
     local found = scanned(entry.pid, itemID)
     local learned = found and found.learned or false
-    if cost and (not best or (learned and not best.learned) or (learned == best.learned and cost < best.cost)) then
-      best = { cost = cost, prof = entry.prof, pid = entry.pid, learned = learned }
+    local cd = hasCooldown(entry.rec)
+    local better = cost and (not best
+      or (best.cooldown and not cd)
+      or (cd == best.cooldown and ((learned and not best.learned)
+        or (learned == best.learned and cost < best.cost))))
+    if better then
+      best = { cost = cost, prof = entry.prof, pid = entry.pid, learned = learned, cooldown = cd }
     end
   end
   if best then best.source = source(best.pid, itemID) end
@@ -116,6 +128,9 @@ local function addLines(tooltip, itemID)
       or ((profit >= 0 and "|cff5fd38d+" or "|cffff6b6b-") .. ns.FormatMoney(math.floor(math.abs(profit) + 0.5)) .. "|r")
     tooltip:AddDoubleLine(C .. (teach and "Crafting (Produkt)" or "Crafting"), text, 0.7, 0.7, 0.7, 1, 1, 1)
   end
+  -- Durotar crates and Craftsman's Writs: the price of each package, the cheapest framed green
+  -- (Crates.lua)
+  if on("crates") and ns.Crates then ns.Crates.AddLines(tooltip, itemID) end
   -- Where the full detail opens (ItemDetail.lua); switchable like the other lines.
   if on("hint") then tooltip:AddLine(C .. "Alt+Klick: Details", 0.55, 0.55, 0.55) end
   tooltip:Show()
