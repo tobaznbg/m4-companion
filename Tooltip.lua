@@ -2,21 +2,41 @@
 local ADDON, ns = ...
 
 -- Crafting section ------------------------------------------------------------------
--- Every recipe that makes an item, from all professions (Data_Recipes.lua), built once.
+-- Every recipe that makes an item, from all professions (Data_Recipes.lua), built once (at
+-- login, see prewarm below).
 local byItem
-local function recipesFor(itemID)
-  if not byItem then
-    byItem = {}
-    for pid, data in pairs(ns.RecipeData or {}) do
-      for _, rec in pairs(data.recipes) do
-        if rec[2] then
-          byItem[rec[2]] = byItem[rec[2]] or {}
-          table.insert(byItem[rec[2]], { pid = pid, prof = data.name, rec = rec })
-        end
+local function buildByItem()
+  if byItem then return end
+  local t = {}
+  for pid, data in pairs(ns.RecipeData or {}) do
+    for _, rec in pairs(data.recipes) do
+      if rec[2] then
+        t[rec[2]] = t[rec[2]] or {}
+        table.insert(t[rec[2]], { pid = pid, prof = data.name, rec = rec })
       end
     end
   end
+  byItem = t
+end
+local function recipesFor(itemID)
+  buildByItem()
   return byItem[itemID]
+end
+
+-- The indexes the lines need are heavy work: built at login (loading screen) or, if that did not
+-- happen, where it is calm (Heavy.lua). Until then the tooltip leaves their lines out.
+local function prewarm()
+  buildByItem()
+  if ns.Heavy then ns.Heavy.Yield() end
+  if ns.RecipeIndexPrewarm then ns.RecipeIndexPrewarm() end
+  if ns.Heavy then ns.Heavy.Yield() end
+  if ns.Crates and ns.Crates.Prewarm then ns.Crates.Prewarm() end
+end
+local function indexesReady()
+  return byItem ~= nil and (not ns.RecipeIndexReady or ns.RecipeIndexReady())
+end
+if ns.On then
+  ns.On("PLAYER_LOGIN", function() if ns.Heavy then ns.Heavy.Run("prewarm", prewarm) else prewarm() end end)
 end
 
 -- The character's scan of a profession: learned state and spell id per crafted item.
@@ -92,42 +112,72 @@ end
 -- Best recipe for an item for other views (sniper detail): { cost (per unit), prof, source, learned } or nil.
 ns.CraftInfo = crafting
 
+-- The item's own lines (price, guild sales, crafting) are kept per item for LINES_TTL seconds:
+-- the same items are hovered again and again (bags, lists). Kept as { method, args... }.
+local LINES_TTL = 10
+local linesCache, cached = {}, 0
+local function settingsKey(show, ready)
+  return tostring(show.price ~= false) .. tostring(show.guildSales ~= false) .. tostring(show.crafting ~= false)
+    .. tostring(show.recipe ~= false) .. tostring(ready)
+end
+
+local function itemLines(itemID, on, C, ready)
+  local out = {}
+  local function add(method, ...) out[#out + 1] = { method, ... } end
+  local item = ns.Item(itemID)
+  if not on("price") then
+    -- no price line
+  elseif item.now then
+    local unsure = ns.Item.Unsure(item)
+    add("AddDoubleLine", C .. "AH jetzt", ns.FormatMoney(item.now) .. (unsure and "  unsicher" or ""),
+      1, 1, 1, 1, unsure and 0.71 or 1, unsure and 0.28 or 1)
+  else
+    add("AddLine", C .. "nicht im AH", 0.7, 0.7, 0.7)
+  end
+  -- What guild members really sold it for (their ledgers, without names; ns.Item).
+  local sold = on("guildSales") and ns.Item.GuildSaleText(item, true)
+  if sold then
+    add("AddDoubleLine", C .. "Gilde verkauft", sold, 0.7, 0.7, 0.7, 1, 1, 1)
+  end
+  -- Crafting: one line, the profit (or loss) of making it - for a recipe item of making what it
+  -- teaches. Market value, trend, demand and the recipe's details: market data window. Only once
+  -- the recipe indexes exist (see prewarm).
+  local profit
+  local craft = ready and on("crafting") and crafting(itemID)
+  if craft then profit = ns.Item.SellNet(item) - craft.cost end
+  local teach = ready and not profit and on("recipe") and ns.RecipeTeachInfo and ns.RecipeTeachInfo(itemID)
+  if teach and teach.teaches.product then profit = teach.profit or false end
+  if profit ~= nil then
+    local text = profit == false and "|cffffb547? (ein Preis fehlt)|r"
+      or ((profit >= 0 and "|cff5fd38d+" or "|cffff6b6b-") .. ns.FormatMoney(math.floor(math.abs(profit) + 0.5)) .. "|r")
+    add("AddDoubleLine", C .. (teach and "Crafting (Produkt)" or "Crafting"), text, 0.7, 0.7, 0.7, 1, 1, 1)
+  end
+  return out
+end
+
 local function addLines(tooltip, itemID)
   if not itemID or tooltip.cfDone == itemID then return end
   -- Reduced-UI (settings, main window): no M4 lines in item tooltips.
   if ns.db.settings and ns.db.settings.reducedUI then return end
   tooltip.cfDone = itemID
   local C = "|cff4fc2a1M4|r "
-  local item = ns.Item(itemID)
   -- Lines can be switched off in the settings (ns.db.settings.tooltip, main window).
   local show = ns.db.settings and ns.db.settings.tooltip or {}
   local function on(key) return show[key] ~= false end
-  if not on("price") then
-    -- no price line
-  elseif item.now then
-    local unsure = ns.Item.Unsure(item)
-    tooltip:AddDoubleLine(C .. "AH jetzt", ns.FormatMoney(item.now) .. (unsure and "  unsicher" or ""),
-      1, 1, 1, 1, unsure and 0.71 or 1, unsure and 0.28 or 1)
-  else
-    tooltip:AddLine(C .. "nicht im AH", 0.7, 0.7, 0.7)
+  local ready = indexesReady()
+  if not ready and ns.Heavy then
+    if ns.Heavy.Calm() or ns.Heavy.Loading() then prewarm(); ready = true else ns.Heavy.Run("prewarm", prewarm) end
   end
-  -- What guild members really sold it for (their ledgers, without names; ns.Item).
-  local sold = on("guildSales") and ns.Item.GuildSaleText(item, true)
-  if sold then
-    tooltip:AddDoubleLine(C .. "Gilde verkauft", sold, 0.7, 0.7, 0.7, 1, 1, 1)
+  local sig = settingsKey(show, ready)
+  local now = GetTime()
+  local c = linesCache[itemID]
+  if not (c and c.sig == sig and now - c.t < LINES_TTL) then
+    if cached > 1000 then linesCache, cached = {}, 0 end
+    if not linesCache[itemID] then cached = cached + 1 end
+    c = { t = now, sig = sig, lines = itemLines(itemID, on, C, ready) }
+    linesCache[itemID] = c
   end
-  -- Crafting: one line, the profit (or loss) of making it - for a recipe item of making what it
-  -- teaches. Market value, trend, demand and the recipe's details: market data window.
-  local profit
-  local craft = on("crafting") and crafting(itemID)
-  if craft then profit = ns.Item.SellNet(item) - craft.cost end
-  local teach = not profit and on("recipe") and ns.RecipeTeachInfo and ns.RecipeTeachInfo(itemID)
-  if teach and teach.teaches.product then profit = teach.profit or false end
-  if profit ~= nil then
-    local text = profit == false and "|cffffb547? (ein Preis fehlt)|r"
-      or ((profit >= 0 and "|cff5fd38d+" or "|cffff6b6b-") .. ns.FormatMoney(math.floor(math.abs(profit) + 0.5)) .. "|r")
-    tooltip:AddDoubleLine(C .. (teach and "Crafting (Produkt)" or "Crafting"), text, 0.7, 0.7, 0.7, 1, 1, 1)
-  end
+  for _, l in ipairs(c.lines) do tooltip[l[1]](tooltip, unpack(l, 2)) end
   -- Durotar crates and Craftsman's Writs: the price of each package, the cheapest framed green
   -- (Crates.lua)
   if on("crates") and ns.Crates then ns.Crates.AddLines(tooltip, itemID) end
@@ -143,7 +193,7 @@ local TOOLTIPS = { GameTooltip, ItemRefTooltip }
 if TooltipDataProcessor and Enum and Enum.TooltipDataType then
   TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Item, function(tooltip, data)
     if tooltip == GameTooltip or tooltip == ItemRefTooltip then
-      ns.Safe(addLines, tooltip, data and data.id)
+      ns.Safe(ns.Time, "tooltip", addLines, tooltip, data and data.id)
     end
   end)
 end
@@ -154,7 +204,7 @@ for _, tt in ipairs(TOOLTIPS) do
     if tt.HasScript == nil or tt:HasScript("OnTooltipSetItem") then
       tt:HookScript("OnTooltipSetItem", function(tooltip)
         local _, link = tooltip:GetItem()
-        ns.Safe(addLines, tooltip, link and tonumber(link:match("item:(%d+)")))
+        ns.Safe(ns.Time, "tooltip", addLines, tooltip, link and tonumber(link:match("item:(%d+)")))
       end)
     end
     tt:HookScript("OnTooltipCleared", function(tooltip) tooltip.cfDone = nil end)

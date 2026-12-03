@@ -74,10 +74,14 @@ local TOOLS = {
 }
 
 -- Locked containers (lockboxes, footlockers): the tooltip reads "Verschlossen" (LOCKED).
--- Cached per item; not cached while the client has not loaded the item yet.
-local lockedCache = {}
+-- Cached per item; while the client has not loaded the item yet asked again after RETRY seconds.
+local lockedCache, lockedTried = {}, {}
+local RETRY = 5
 local function isLocked(itemID)
   if lockedCache[itemID] ~= nil then return lockedCache[itemID] end
+  local now = GetTime and GetTime() or 0
+  if lockedTried[itemID] and now - lockedTried[itemID] < RETRY then return false end
+  lockedTried[itemID] = now
   local get = C_TooltipInfo and C_TooltipInfo.GetItemByID
   local data = get and get(itemID)
   if not (data and data.lines and #data.lines > 0) then return false end

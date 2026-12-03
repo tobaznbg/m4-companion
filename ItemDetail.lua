@@ -1720,14 +1720,21 @@ do
   -- sent (also Blizzard's own) and answered, the throttle's state, clicks with the button's text,
   -- price asks and answers, confirms, purchases, posts and every error text. At most TRACE_MAX
   -- entries (the oldest go). { t = seconds (precise), w = time(), e = event, ... }
-  local TRACE_MAX = 20000
+  -- The oldest go TRACE_CUT at a time: removing the first of 20,000 entries on every new one
+  -- moved the whole list each time (a hitch per auction house event).
+  local TRACE_MAX, TRACE_CUT = 20000, 1000
   local clockNow = GetTimePreciseSec or GetTime
   function Fish.Trace(event, a, b, c, d, r)
     if not (live() and ahOpen()) then return end
     ns.db.fishTrace = ns.db.fishTrace or {}
     local log = ns.db.fishTrace
-    log[#log + 1] = { t = clockNow(), w = time(), e = event, a = a, b = b, c = c, d = d, r = r }
-    if #log > TRACE_MAX then table.remove(log, 1) end
+    local n = #log + 1
+    log[n] = { t = clockNow(), w = time(), e = event, a = a, b = b, c = c, d = d, r = r }
+    if n > TRACE_MAX + TRACE_CUT then
+      local keep = n - TRACE_MAX
+      for i = 1, TRACE_MAX do log[i] = log[i + keep] end
+      for i = n, TRACE_MAX + 1, -1 do log[i] = nil end
+    end
   end
   do
     local api = C_AuctionHouse
@@ -2803,7 +2810,11 @@ do
     -- search still waiting is not queued twice - the redraw follows the result via Obs.OnRecord)
     f:HookScript("OnShow", function()
       if not ticker and C_Timer and C_Timer.NewTicker then
-        ticker = C_Timer.NewTicker(30, function() ns.Safe(draw) end)
+        -- the periodic redraw is heavy work (Heavy.lua): out in the world it waits for the calm
+        ticker = C_Timer.NewTicker(30, function()
+          local function redraw() if f:IsShown() then ns.Safe(draw) end end
+          if ns.Heavy then ns.Heavy.Run("bigchart", redraw) else redraw() end
+        end)
       end
       if not liveTicker and C_Timer and C_Timer.NewTicker then
         liveTicker = C_Timer.NewTicker(0.2, function()

@@ -212,12 +212,14 @@ local function state(itemID, r)
 end
 
 -- Every pool item of the current house with its state now (for the overlay, DayTradeOverlay.lua).
+-- Inside a heavy job (Heavy.lua) it gives the frame back between items.
 function Trade.States()
   local pool = Trade.Pool()
   local out = {}
   for itemID, r in pairs(pool or {}) do
     local ok, s = pcall(state, itemID, r)
     if ok and s then out[#out + 1] = s end
+    if ns.Heavy then ns.Heavy.Yield() end
   end
   return out
 end

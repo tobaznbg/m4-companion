@@ -24,27 +24,49 @@ local function errorHandler(err)
   return err
 end
 
-function ns.Safe(fn, ...)
-  return xpcall(fn, errorHandler, ...)
+-- ns.noYield: set while ns.Safe runs - a heavy job (Heavy.lua) must not yield across xpcall
+-- (Lua 5.1), so Heavy.Yield does nothing then.
+local function restore(before, ...)
+  ns.noYield = before
+  return ...
 end
+function ns.Safe(fn, ...)
+  local before = ns.noYield
+  ns.noYield = true
+  return restore(before, xpcall(fn, errorHandler, ...))
+end
+ns.LogError = logError
 
 -- Event dispatch: several modules may listen to the same event.
 local frame = CreateFrame("Frame")
 local handlers = {}
+
+-- Every handler is timed under "<event> <file>:<line>" (where it was registered) by the lag
+-- recorder (Heavy.lua, ns.Time), so "/m4 perf" names the handler that took long.
+local function registeredAt()
+  local stack = debugstack and debugstack(3, 1, 0) or ""
+  local file, line = tostring(stack):match("([%w_]+)%.lua\"?%]?:(%d+)")
+  return file and (file .. ":" .. line) or "?"
+end
 
 function ns.On(event, fn)
   if not handlers[event] then
     handlers[event] = {}
     frame:RegisterEvent(event)
   end
-  table.insert(handlers[event], fn)
+  table.insert(handlers[event], { fn = fn, name = event .. " " .. registeredAt() })
+end
+
+local function call(h, event, ...)
+  if ns.Time then return ns.Time(h.name, h.fn, event, ...) end
+  return h.fn(event, ...)
 end
 
 frame:SetScript("OnEvent", function(_, event, ...)
   local list = handlers[event]
   if not list then return end
-  for _, fn in ipairs(list) do
-    ns.Safe(fn, event, ...)
+  for _, h in ipairs(list) do
+    ns.Safe(call, h, event, ...)
   end
 end)
 
@@ -80,6 +102,7 @@ local function adoptLiveData()
   if type(live) ~= "table" then return end
   adopt("AHData", live)
   adopt("AHObs", live)
+  if ns.Item and ns.Item.Changed then ns.Item.Changed() end
 end
 ns.AdoptLiveData = adoptLiveData
 
@@ -165,9 +188,17 @@ local function realmName()
   return nil
 end
 
+-- Cached once name and realm are known (it is asked for by every price lookup, Item.Get via
+-- AuctionHouse.CloudID); a new world (login, reload, zoning) asks again.
+local charKey
 function ns.CharKey()
-  return (UnitName("player") or "?") .. "-" .. (realmName() or "?")
+  if charKey then return charKey end
+  local name, realm = UnitName("player"), realmName()
+  local key = (name or "?") .. "-" .. (realm or "?")
+  if name and name ~= "" and realm and ns.db then charKey = key end
+  return key
 end
+ns.On("PLAYER_ENTERING_WORLD", function() charKey = nil end)
 
 -- One-time repair of what was stored under "Name-" (empty realm) since that client update:
 -- merged into the character's "Name-Realm" entries (ledger events without doubles, the newer

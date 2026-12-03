@@ -15,8 +15,11 @@ local Scan = {}
 ns.AuctionScan = Scan
 
 local THROTTLE = 15 * 60       -- the server allows a full scan every 15 minutes
-local BATCH = 200              -- listings read per frame
-local ITEM_BATCH = 300         -- items processed per frame when saving
+-- Reading and saving take as many frames as needed, a few milliseconds each (Heavy.BUDGET), so
+-- the auction house stays smooth: reading on the frames after the server's answer, saving as a
+-- job of Heavy.lua (at the auction house it is calm; it waits during a fight).
+local function budget() return (ns.Heavy and ns.Heavy.BUDGET) or 4 end
+local clock = debugprofilestop
 local MAX_DIFF_AGE = 24 * 3600 -- older previous scans say nothing about sales
 local PREFIX = "|cffffd100M4:|r "
 
@@ -144,9 +147,14 @@ local function readBatches(first, last, read)
   local index = first
   local function step()
     if not state then return end
-    local stop = math.min(last, index + BATCH - 1)
-    for i = index, stop do read(i) end
-    index = stop + 1
+    local stop = clock() + budget()
+    local i = index
+    while i <= last do
+      read(i)
+      i = i + 1
+      if i % 16 == 0 and clock() >= stop then break end
+    end
+    index = i
     if index <= last then
       C_Timer.After(0, function() ns.Safe(step) end)
     else
@@ -199,10 +207,8 @@ finish = function()
   local soldTotal = 0
   -- the scan as an observation for the cloud (Observations.lua), written in the same batches
   local obsItems = scanState.obsID and ns.Obs and ns.Obs.Items(scanState.obsID)
-  local index = 1
-  local function step()
-    local stop = math.min(#itemIDs, index + ITEM_BATCH - 1)
-    for i = index, stop do
+  local function save()
+    for i = 1, #itemIDs do
       local itemID = itemIDs[i]
       local listings = scanState.listings[itemID] or {}
       local summary
@@ -219,11 +225,7 @@ finish = function()
         soldTotal = soldTotal + soldN
       end
       day[itemID] = ns.AuctionStats.AddToDay(day[itemID], summary, soldUnits, soldValue, soldN, endedN)
-    end
-    index = stop + 1
-    if index <= #itemIDs then
-      C_Timer.After(0, function() ns.Safe(step) end)
-      return
+      if ns.Heavy then ns.Heavy.Yield() end
     end
     ah.last = { t = now, npc = scanState.npc, items = lastItems }
     ah.current = current
@@ -237,11 +239,12 @@ finish = function()
     print(string.format("%sScan fertig (%s): %d Angebote, %d Items, %d Sekunden.%s", PREFIX,
       ns.AuctionHouse.Label(scanState.house, scanState.npc), scanState.count, #itemIDs, now - scanState.started,
       diff and string.format(" Seit dem letzten Scan vermutlich %d Angebote verkauft.", soldTotal) or ""))
+    if ns.Item and ns.Item.Changed then ns.Item.Changed() end
     if ns.PlannerUI and ns.PlannerUI.Refresh then ns.Safe(ns.PlannerUI.Refresh) end
     for _, fn in ipairs(doneListeners) do ns.Safe(fn) end
   end
   state = nil
-  step()
+  if ns.Heavy then ns.Heavy.Run("scan:save", save) else save() end
 end
 
 -- Starting ------------------------------------------------------------------------

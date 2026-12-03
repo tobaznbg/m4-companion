@@ -27,6 +27,9 @@
 -- every 10 minutes. Senders' names live only in this session's rate limit - never shown, never
 -- saved. Accepted entries: ns.Live.items[house][itemID] = { t, m, q, n, d } (newest only, this
 -- session), one more source of Item.Get (dataSource "live").
+-- Messages are only buffered when they arrive (INBOX_MAX, oldest dropped); checking and taking
+-- them in (an Item.Get per entry) is heavy work (Heavy.lua): in towns, at the auction house,
+-- never in combat - out there they wait, and arrive in one go when it is calm again.
 local ADDON, ns = ...
 
 local Live = {}
@@ -50,12 +53,15 @@ local FULLSCAN_MAX = 400         -- items of one full scan broadcast
 local QUEUE_MAX = 1000           -- items waiting to be sent
 local RATE, BURST, RATE_MIN = 1, 5, 0.2 -- messages per second
 local SENDER_WINDOW, SENDER_ITEMS = 10 * 60, 3000
+local INBOX_MAX = 2000           -- messages waiting to be taken in
 
 Live.CHANNEL, Live.PREFIX = CHANNEL_NAME, PREFIX
 Live.items = {}                  -- [house][itemID] = { t, m, q, n, d, recv }
+local newestT = {}               -- [house] = t of the newest entry
 
 local stats = { sentMsgs = 0, sentItems = 0, recvMsgs = 0, recvItems = 0, dropped = 0, droppedItems = 0,
-  suppressed = 0, throttled = 0, failed = 0, errors = 0, echoes = 0 }
+  suppressed = 0, throttled = 0, failed = 0, errors = 0, echoes = 0, inboxDropped = 0 }
+local inbox, inHead, inTail = {}, 1, 0 -- buffered messages { text, sender, at }
 -- the texts this client sent (session): the same text coming back is our own echo, whatever
 -- form the game gives the sender's name in
 local sentTexts, sentOrder = {}, {}
@@ -189,11 +195,7 @@ end
 
 -- Time of the newest live entry of a house, nil without.
 function Live.NewestT(house)
-  local best
-  for _, e in pairs(house and Live.items[house] or {}) do
-    if not best or e.t > best then best = e.t end
-  end
-  return best
+  return house and Live.items[house] and newestT[house] or nil
 end
 
 -- fn() runs after live entries arrived, at most once a second.
@@ -421,12 +423,16 @@ local function onScanDone()
       local cloud = ns.AHData and ns.AHData[h]
       local pool = type(cloud) == "table" and type(cloud.rhythm) == "table" and cloud.rhythm or {}
       local list = {}
-      for id, o in pairs(items) do
+      local ids = {}
+      for id in pairs(items) do ids[#ids + 1] = id end -- no pairs() over a table across yields
+      for _, id in ipairs(ids) do
+        local o = items[id]
         if type(o) == "table" and o.s == ns.Obs.SCAN and o.t == t and type(o.m) == "number" and worth(h, id, o) then
           local b = baseline(h, id)
           local change = b and b.m and b.m > 0 and math.abs(o.m / b.m - 1) or 0
           list[#list + 1] = { id = id, pool = pool[id] and 1 or 0, change = change }
         end
+        if ns.Heavy then ns.Heavy.Yield() end
       end
       table.sort(list, function(a, b)
         if a.pool ~= b.pool then return a.pool > b.pool end
@@ -489,12 +495,14 @@ function Live.Receive(text, sender, at)
       if not old or e.t > old.t then
         items[e.id] = { t = e.t, m = e.m, q = e.q, n = e.n, d = e.d, recv = clock() }
         accepted = accepted + 1
+        if not newestT[house] or e.t > newestT[house] then newestT[house] = e.t end
       elseif e.t == old.t then
         old.recv = clock() -- the same state again: counts as heard for suppression
       end
     end
   end
   Live.items[house] = items
+  if accepted > 0 and ns.Item and ns.Item.Changed then ns.Item.Changed() end
   return accepted
 end
 
@@ -505,18 +513,51 @@ local function onAddon(_, prefix, text, distribution, sender, _, _, localID, nam
     stats.echoes = stats.echoes + 1
     return
   end
-  local ok, accepted, reason = pcall(Live.Receive, text, sender or "?")
-  stats.recvMsgs = stats.recvMsgs + 1
-  if not ok then
-    stats.errors, stats.lastError = stats.errors + 1, tostring(accepted)
-  elseif not accepted then
-    stats.dropped = stats.dropped + 1
-    refuse(reason or "?")
-  else
-    stats.recvItems = stats.recvItems + accepted
-    if accepted > 0 then notify() end
+  -- only buffered here (the check is heavy work, see the head of the file)
+  if inTail - inHead + 1 >= INBOX_MAX then
+    inbox[inHead], inHead = nil, inHead + 1
+    stats.inboxDropped = stats.inboxDropped + 1
   end
+  inTail = inTail + 1
+  inbox[inTail] = { text, sender or "?", now() }
+  Live.Process()
 end
+
+local function jobError(err) stats.errors, stats.lastError = stats.errors + 1, tostring(err) end
+
+-- Takes the buffered messages in (a job of Heavy.lua: spread over frames, only when calm).
+local function processInbox()
+  local any = false
+  while inHead <= inTail do
+    local m = inbox[inHead]
+    inbox[inHead], inHead = nil, inHead + 1
+    stats.recvMsgs = stats.recvMsgs + 1
+    local ok, accepted, reason
+    if now() - m[3] > MAX_AGE then
+      ok, accepted, reason = true, nil, "age" -- waited too long (out in the world for hours)
+    else
+      ok, accepted, reason = pcall(Live.Receive, m[1], m[2], m[3])
+    end
+    if not ok then
+      stats.errors, stats.lastError = stats.errors + 1, tostring(accepted)
+    elseif not accepted then
+      stats.dropped = stats.dropped + 1
+      refuse(reason or "?")
+    else
+      stats.recvItems = stats.recvItems + accepted
+      if accepted > 0 then any = true end
+    end
+    if ns.Heavy then ns.Heavy.Yield() end
+  end
+  inbox, inHead, inTail = {}, 1, 0
+  if any then notify() end
+end
+
+function Live.Process()
+  if inTail < inHead then return end
+  if ns.Heavy then ns.Heavy.Run("live:receive", processInbox, jobError) else processInbox() end
+end
+function Live.Waiting() return inTail - inHead + 1 end
 
 -- Old entries and senders go (the cloud snapshot is newer by then anyway).
 local function prune()
@@ -525,7 +566,7 @@ local function prune()
     for id, e in pairs(items) do
       if t - e.t > MAX_AGE then items[id] = nil end
     end
-    if next(items) == nil then Live.items[house] = nil end
+    if next(items) == nil then Live.items[house], newestT[house] = nil, nil end
   end
   for name, s in pairs(senders) do
     if t - s.start >= SENDER_WINDOW then senders[name] = nil end
@@ -591,6 +632,7 @@ function Live.Stats()
   r.reasons = {}
   for k, v in pairs(reasons) do r.reasons[k] = v end
   r.combat = InCombatLockdown and InCombatLockdown() or false
+  r.inbox = inTail - inHead + 1
   return r
 end
 
@@ -616,12 +658,11 @@ if ns.On then
       local ok, err = pcall(tick)
       if not ok then stats.errors, stats.lastError = stats.errors + 1, tostring(err) end
     end)
-    -- kicked, left by hand, channel limit: look again now and then (JOIN_TRIES in all)
+    -- kicked, left by hand, channel limit: look again now and then (JOIN_TRIES in all); old
+    -- entries go when it is calm (heavy work)
     C_Timer.NewTicker(60, function()
-      pcall(function()
-        if not joined() then join() end
-        prune()
-      end)
+      pcall(function() if not joined() then join() end end)
+      if ns.Heavy then ns.Heavy.Run("live:prune", prune, jobError) else pcall(prune) end
     end)
   end)
   -- a channel change (another addon, the player) may put it into a window again
@@ -637,8 +678,7 @@ if ns.OnReady then
   ns.OnReady(function()
     if ns.AuctionScan and ns.AuctionScan.OnDone then
       ns.AuctionScan.OnDone(function()
-        local ok, err = pcall(onScanDone)
-        if not ok then stats.errors, stats.lastError = stats.errors + 1, tostring(err) end
+        if ns.Heavy then ns.Heavy.Run("live:scan", onScanDone, jobError) else pcall(onScanDone) end
       end)
     end
   end)

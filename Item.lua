@@ -130,7 +130,34 @@ local function clientVendorSell(itemID)
   return known
 end
 
+-- Results are cached: tooltips, bag marks, lists and the overlay ask for the same items again
+-- and again. The cache holds per viewed house (and whether that is the automatic one, see the
+-- single searches below) and is dropped when a source changes (Item.Changed: observations,
+-- scans, searches, live entries, new cloud data, another house) and after CACHE_TTL seconds at
+-- the latest (merchant prices, item info the client loads later). Callers never change the
+-- returned table.
+local CACHE_TTL = 5
+local cache, cacheGen, cacheAt, gen = {}, 0, -CACHE_TTL, 0
+function Item.Changed() gen = gen + 1 end
+
+local get -- the uncached lookup, below
 function Item.Get(itemID)
+  local now = GetTime and GetTime() or 0
+  if cacheGen ~= gen or now - cacheAt > CACHE_TTL then cache, cacheGen, cacheAt = {}, gen, now end
+  local AH = ns.AuctionHouse
+  local cur = AH.Current()
+  local view = cur == AH.Auto() and cur or (cur .. "*")
+  local c = cache[view]
+  if not c then c = {}; cache[view] = c end
+  local e = c[itemID]
+  if not e then
+    e = get(itemID)
+    c[itemID] = e
+  end
+  return e
+end
+
+get = function(itemID)
   local row, house, id = collector(itemID)
   local e = { itemID = itemID }
   -- now / offers / quantity / levels: the newest source wins (on a tie the earlier one here, so
@@ -310,10 +337,12 @@ end
 -- A single item search saw this cheapest offer (nil = none on offer) right now.
 function Item.Observe(itemID, cheapest, t)
   observed[itemID] = { now = cheapest, t = t or (time and time()) or 0 }
+  Item.Changed()
 end
 
 -- What single searches saw belongs to the house they were made at: forgotten on a switch.
-ns.AuctionHouse.OnChange(function() observed = {} end)
+ns.AuctionHouse.OnChange(function() observed = {}; Item.Changed() end)
+if ns.AuctionHouse.OnViewChange then ns.AuctionHouse.OnViewChange(Item.Changed) end
 
 -- R and its source from the medians of an item table (see the head of this file).
 -- R: the median of the 7 days (one odd day moves it little) once it rests on at least 3 days,

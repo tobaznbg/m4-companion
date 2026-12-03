@@ -7,6 +7,9 @@
 -- Under it the watch list ("Beobachtet", ns.Watch): items put there with the market data window's
 -- "Beobachten" button, each with its price now and against yesterday's median; a click opens the
 -- big price chart (ItemDetail's Big), a right click takes the item off the list.
+-- Computing the lines (DayTrade.States over the pool, the ledger's stock) is heavy work
+-- (Heavy.lua): only in towns / at the auction house and never in combat, spread over frames.
+-- Out there the box shows the lines of the last computation and says how old they are.
 local ADDON, ns = ...
 
 local Overlay = {}
@@ -18,6 +21,8 @@ local WIDTH = 290
 local GREEN, RED, MUTED, GOLD = "|cff5fd38d", "|cffff6b6b", "|cff999999", "|cffffd100" -- luacheck: ignore RED
 
 local frame, rows, title, fresh
+local computed = {} -- [house] = { lines, t = time() } of the last computation (heavy work)
+local STALE = 120 -- seconds: older lines say "Stand: vor …"
 local function money(c) return ns.FormatMoney(math.floor((c or 0) + 0.5), true) end
 
 local function settings()
@@ -146,10 +151,11 @@ local function row(i)
   return b
 end
 
-local function refresh()
+-- The lines of the box (heavy work: a job of Heavy.lua, gives the frame back between items).
+local render
+local function compute()
   if not (frame and frame:IsShown()) then return end
-  title:SetText(GOLD .. "Tageshandel|r  " .. MUTED .. ns.AuctionHouse.Name() .. "|r")
-  fresh:SetText(freshness())
+  local house = ns.AuctionHouse.Current()
   local states = ns.DayTrade.States()
   local lines = {}
   local function add(l) lines[#lines + 1] = l end
@@ -199,7 +205,9 @@ local function refresh()
   local watch = watched()
   if #watch > 0 then
     add({ head = "Beobachtet", gap = true })
+    if ns.Heavy then ns.Heavy.Yield() end
     local stock = stockByItem()
+    if ns.Heavy then ns.Heavy.Yield() end
     for _, id in ipairs(watch) do
       local e = ns.Item.Get(id)
       local now, ch = e and e.now, e and e.change
@@ -219,6 +227,19 @@ local function refresh()
         tip = (tip and (tip .. "\n") or "") .. "Klick: großes Diagramm. Rechtsklick: nicht mehr beobachten." })
     end
   end
+  computed[house] = { lines = lines, t = time() }
+  render()
+end
+
+-- Draws the last computed lines (cheap: every redraw and every age label).
+render = function()
+  if not (frame and frame:IsShown()) then return end
+  local c = computed[ns.AuctionHouse.Current()]
+  local age = c and time() - c.t
+  local stale = age and age >= STALE and string.format("  %sStand: vor %d min|r", MUTED, math.floor(age / 60)) or ""
+  title:SetText(GOLD .. "Tageshandel|r  " .. MUTED .. ns.AuctionHouse.Name() .. "|r" .. stale)
+  fresh:SetText(freshness())
+  local lines = c and c.lines or { { text = MUTED .. "wird in Ruhe berechnet (Stadt, Gasthaus, Auktionshaus)|r" } }
   local y = -40
   for i, l in ipairs(lines) do
     local r = row(i)
@@ -237,7 +258,11 @@ local function refresh()
   for i = #lines + 1, #rows do rows[i]:Hide() end
   frame:SetHeight(-y + 8)
 end
-Overlay.Refresh = function() ns.Safe(refresh) end
+-- Redraws now from what is known and asks for new lines (computed when it is calm).
+Overlay.Refresh = function()
+  ns.Safe(render)
+  if frame and frame:IsShown() and ns.Heavy then ns.Heavy.Run("overlay", compute) end
+end
 
 function Overlay.StopMoving()
   frame:StopMovingOrSizing()
@@ -278,7 +303,7 @@ local function create()
   fresh:SetJustifyH("LEFT")
   fresh:SetWordWrap(false)
   rows = {}
-  frame:SetScript("OnShow", refresh)
+  frame:SetScript("OnShow", Overlay.Refresh)
   -- prices age and the hour moves items between buy, sell and wait: redraw regularly
   C_Timer.NewTicker(15, Overlay.Refresh)
 end
@@ -287,7 +312,7 @@ function Overlay.Show()
   if not frame then create() end
   settings().tradeOverlay = true
   frame:Show()
-  refresh()
+  Overlay.Refresh()
 end
 
 function Overlay.Hide()

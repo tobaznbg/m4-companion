@@ -27,6 +27,7 @@ local function scanMerchant()
       ns.db.vendorBuy[itemID] = math.floor(price / math.max(1, stack or 1) + 0.5)
     end
   end
+  if ns.Item and ns.Item.Changed then ns.Item.Changed() end
 end
 
 ns.On("MERCHANT_SHOW", function() scanMerchant() end)

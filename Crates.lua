@@ -37,17 +37,24 @@ local function key(name)
   return table.concat(parts, " ")
 end
 
--- name key -> itemID, built once from the shipped names (exact names win over stems)
+-- name key -> itemID, built once from the shipped names (exact names win over stems). ~7700
+-- names: heavy work, built at login (Crates.Prewarm, a job of Heavy.lua that gives the frame back
+-- in between); into its own tables, taken over only when complete.
 local exact, byKey
 local function index()
   if byKey then return end
-  exact, byKey = {}, {}
+  local ex, bk, n = {}, {}, 0
   for id, name in pairs(ns.ItemNames or {}) do
-    exact[name:lower()] = exact[name:lower()] or id
+    ex[name:lower()] = ex[name:lower()] or id
     local k = key(name)
-    if not byKey[k] or id < byKey[k] then byKey[k] = id end
+    if not bk[k] or id < bk[k] then bk[k] = id end
+    n = n + 1
+    if n % 200 == 0 and ns.Heavy then ns.Heavy.Yield() end
   end
+  if not byKey then exact, byKey = ex, bk end
 end
+Crates.Prewarm = index
+function Crates.Ready() return byKey ~= nil end
 
 -- The item of a listed name; a plural the stems miss ("Lotusse") by the one item whose key
 -- starts the query's key (or the other way round), at least 5 letters. Cached per name.
@@ -192,7 +199,12 @@ local function frameFor(tooltip)
 end
 
 -- Adds the candidate lines to the tooltip (Tooltip.lua, before the hint). true when it did.
+-- Before the name index exists (login builds it) it is only built here where it is calm.
 function Crates.AddLines(tooltip, itemID)
+  if not byKey and ns.Heavy and not (ns.Heavy.Calm() or ns.Heavy.Loading()) then
+    ns.Heavy.Run("prewarm:crates", index)
+    return false
+  end
   local list = candidates(lines(tooltip), itemID)
   if not list then return false end
   local C = "|cff4fc2a1M4|r "

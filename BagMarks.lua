@@ -3,7 +3,12 @@
 --   sell on AH   green "AH"
 --   sell to vendor  beige "H"
 -- Items can't be hidden by an addon; marking is what is possible.
+-- Cheap on purpose (bags are open in the open world and in combat): redrawn once per burst of bag
+-- changes (not on quest log updates), the advice per item and stack kept for ADVICE_TTL seconds.
 local ADDON, ns = ...
+
+local ADVICE_TTL = 30
+local DEBOUNCE = 0.1
 
 local QUEST_CLASS = 12
 local COLORS = {
@@ -50,6 +55,22 @@ local function isQuestItem(bag, slot, itemID)
   return getInstant and select(6, getInstant(itemID)) == QUEST_CLASS
 end
 
+-- The advice of a stack (Inventory.Advise), cached by item, count, quality, binding and loot.
+local adviceCache, adviceAt = {}, 0
+local function advice(info)
+  local now = GetTime()
+  if now - adviceAt > ADVICE_TTL then adviceCache, adviceAt = {}, now end
+  local key = info.itemID .. ":" .. (info.stackCount or 1) .. ":" .. tostring(info.quality) .. ":"
+    .. tostring(info.isBound) .. ":" .. tostring(info.hasLoot)
+  local a = adviceCache[key]
+  if a == nil then
+    local entry = { n = info.stackCount or 1, q = info.quality, bound = info.isBound, loot = info.hasLoot }
+    a = ns.Inventory.Advise(info.itemID, entry) or false
+    adviceCache[key] = a
+  end
+  return a or nil
+end
+
 local function markButton(button)
   if not button or not button.GetBagID then return end
   local bag, slot = button:GetBagID(), button:GetID()
@@ -66,8 +87,7 @@ local function markButton(button)
     m.text:SetTextColor(unpack(COLORS.quest))
     return
   end
-  local entry = { n = info.stackCount or 1, q = info.quality, bound = info.isBound, loot = info.hasLoot }
-  local action = ns.Inventory.Advise(info.itemID, entry)
+  local action = advice(info)
   if action == "AH" then
     m.text:SetText("AH")
     m.text:SetTextColor(unpack(COLORS.AH))
@@ -100,8 +120,28 @@ local function markAll()
   for _, frame in ipairs(containerFrames()) do markFrame(frame) end
 end
 
+-- Frames to redraw, once per burst (the game updates a bag window on every single slot change).
+local dirty, scheduled, all = {}, false, false
+local function flush()
+  scheduled = false
+  if all then
+    all = false
+    wipe(dirty)
+    ns.Safe(ns.Time, "bagmarks", markAll)
+    return
+  end
+  for frame in pairs(dirty) do ns.Safe(ns.Time, "bagmarks", markFrame, frame) end
+  wipe(dirty)
+end
+local function markSoon(frame)
+  if frame then dirty[frame] = true else all = true end
+  if scheduled then return end
+  scheduled = true
+  C_Timer.After(DEBOUNCE, flush)
+end
+
 -- Redraws the markers of the open bags (after the Reduced-UI switch).
-ns.BagMarks = { Refresh = function() ns.Safe(markAll) end }
+ns.BagMarks = { Refresh = function() adviceCache = {}; ns.Safe(markAll) end }
 
 local hooked = false
 local function hook()
@@ -109,12 +149,11 @@ local function hook()
   hooked = true
   for _, frame in ipairs(containerFrames()) do
     if frame.UpdateItems then
-      hooksecurefunc(frame, "UpdateItems", function(self) ns.Safe(markFrame, self) end)
+      hooksecurefunc(frame, "UpdateItems", function(self) markSoon(self) end)
     end
-    frame:HookScript("OnShow", function(self) C_Timer.After(0, function() ns.Safe(markFrame, self) end) end)
+    frame:HookScript("OnShow", function(self) markSoon(self) end)
   end
 end
 
 ns.On("PLAYER_ENTERING_WORLD", function() ns.Safe(hook) end)
-ns.On("BAG_UPDATE_DELAYED", function() C_Timer.After(0.1, function() ns.Safe(markAll) end) end)
-ns.On("QUEST_LOG_UPDATE", function() C_Timer.After(0.1, function() ns.Safe(markAll) end) end)
+ns.On("BAG_UPDATE_DELAYED", function() markSoon() end)

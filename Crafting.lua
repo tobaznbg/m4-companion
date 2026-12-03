@@ -299,6 +299,11 @@ local function buildIndex()
   end
 end
 
+-- The name index is built once (login: Tooltip.lua's prewarm job); RecipeIndexReady for views
+-- that only use it when it is there.
+function ns.RecipeIndexPrewarm() if not byName then buildIndex() end end
+function ns.RecipeIndexReady() return byName ~= nil end
+
 local function professionID(name)
   for pid, prof in pairs(ns.SkillData or {}) do if prof.name == name then return pid end end
   for pid, data in pairs(ns.RecipeData or {}) do if data.name == name then return pid end end
@@ -545,7 +550,22 @@ function ns.RecipeFromSchematic(recipeID)
   return { r = r, out = s.outputItemID, qmin = s.quantityMin or 1, qmax = s.quantityMax or s.quantityMin or 1, name = s.name }
 end
 
+-- Cached for ECON_TTL seconds: the profession window redraws its visible rows every 0.4 s.
+local ECON_TTL = 3
+local econCache, econAt = {}, -ECON_TTL
+local economics
 function ns.RecipeEconomics(recipeID)
+  local now = GetTime and GetTime() or 0
+  if now - econAt > ECON_TTL then econCache, econAt = {}, now end
+  local e = econCache[recipeID]
+  if e == nil then
+    e = economics(recipeID) or false
+    econCache[recipeID] = e
+  end
+  return e or nil
+end
+
+economics = function(recipeID)
   local prefix = ns.CharKey() .. ":"
   local r
   for key, scan in pairs(ns.db and ns.db.recipes or {}) do

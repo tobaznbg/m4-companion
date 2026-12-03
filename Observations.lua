@@ -83,6 +83,7 @@ function Obs.Put(items, itemID, t, offers, source)
   local o = old or {}
   o.t, o.m, o.q, o.n, o.d, o.s = t, math.floor(m), math.floor(q), n, table.concat(prices, ";"), source
   items[itemID] = o
+  if ns.Item and ns.Item.Changed then ns.Item.Changed() end
   return true
 end
 

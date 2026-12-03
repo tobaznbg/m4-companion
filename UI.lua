@@ -218,6 +218,10 @@ function UI.LiveStatus()
     s.failed + s.errors))
   print(string.format("  Warteschlange: %d Items, %d wartend · Tempo %.2f/s%s · gehört: %d Items in %d Häusern",
     s.queue, s.pending, s.rate, s.combat and " (Kampf: Pause)" or "", s.entries, s.houses))
+  if (s.inbox or 0) > 0 or (s.inboxDropped or 0) > 0 then
+    print(string.format("  Eingang: %d Nachrichten warten auf Ruhe (Stadt/Gasthaus/AH)%s", s.inbox or 0,
+      (s.inboxDropped or 0) > 0 and string.format(", %d alte verworfen", s.inboxDropped) or ""))
+  end
   if s.lastError then print("  Letzter Fehler: " .. s.lastError) end
 end
 
@@ -263,6 +267,9 @@ SlashCmdList.M4COMPANION = function(msg)
   elseif msg == "overlay" or msg == "tageshandel" then
     -- /m4 overlay: the small movable day-trading overlay on and off (DayTradeOverlay.lua)
     if ns.DayTradeOverlay then ns.Safe(ns.DayTradeOverlay.Toggle) end
+  elseif cmd and cmd:lower() == "perf" then
+    -- /m4 perf [reset]: what took long (Heavy.lua's lag recorder)
+    ns.Safe(ns.Perf.Report, rest:lower())
   elseif msg == "live" then
     -- /m4 live: the live channel of AH observations (LiveChannel.lua), counts only
     if ns.Live then ns.Safe(UI.LiveStatus) end
@@ -284,7 +291,7 @@ SlashCmdList.M4COMPANION = function(msg)
   elseif msg == "farm" then
     UI.SetShown(not (frame and frame:IsShown()))
   elseif msg == "hilfe" or msg == "help" then
-    print("|cffffd100M4:|r /m4 – Fenster, /m4 handel – Handelsbuch, /m4 suche [Name] – Marktsuche, /m4 scan – AH-Vollscan, /m4 ah – Auktionshaus (Allianz/Neutral/Horde) und Auktionator,/m4 farm – Farm-Tracker, /m4 item <Link/Name/ID> – Item-Details (oder Alt+Klick aufs Item)")
+    print("|cffffd100M4:|r /m4 – Fenster, /m4 handel – Handelsbuch, /m4 suche [Name] – Marktsuche, /m4 scan – AH-Vollscan, /m4 ah – Auktionshaus (Allianz/Neutral/Horde) und Auktionator,/m4 farm – Farm-Tracker, /m4 item <Link/Name/ID> – Item-Details (oder Alt+Klick aufs Item), /m4 perf – was zuletzt lange gedauert hat")
   else
     if ns.MainUI then ns.MainUI.Toggle() else ns.PlannerUI.Toggle() end
   end

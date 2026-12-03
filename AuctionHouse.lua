@@ -135,13 +135,11 @@ end
 function AH.IsOpen() return open ~= nil end
 
 -- The cloud house id of an auction house key (default: the current one), nil if the cloud has
--- no data for it. Looked up per call: the data addon loads after this one.
-function AH.CloudID(house)
-  house = house or AH.Current()
-  local live = rawget(_G, "M4CompanionData")
-  local groups = type(live) == "table" and type(live.HouseGroups) == "table" and live.HouseGroups
+-- no data for it. The data addon loads after this one: cached per house key only while the
+-- data addon's table and the character stay the same (every price lookup asks for it).
+local cloudIDs, cloudLive, cloudGroups, cloudChar = {}, nil, nil, nil
+local function cloudID(house, live, groups, key)
   if groups then
-    local key = ns.CharKey and ns.CharKey()
     local realm = key and key:match("^[^-]*%-(.+)$")
     local base = realm and type(live.CloudRealms) == "table" and live.CloudRealms[realm]
     if not base and type(live.Houses) == "table" then base = live.Houses[1] end
@@ -149,6 +147,21 @@ function AH.CloudID(house)
     if type(g) == "table" then return g[house] end
   end
   return house == "H" and AH.PRIMARY_CLOUD or nil
+end
+function AH.CloudID(house)
+  house = house or AH.Current()
+  local live = rawget(_G, "M4CompanionData")
+  local groups = type(live) == "table" and type(live.HouseGroups) == "table" and live.HouseGroups or nil
+  local key = ns.CharKey and ns.CharKey()
+  if live ~= cloudLive or groups ~= cloudGroups or key ~= cloudChar then
+    cloudIDs, cloudLive, cloudGroups, cloudChar = {}, live, groups, key
+  end
+  local id = cloudIDs[house]
+  if id == nil then
+    id = cloudID(house, live, groups, key) or false
+    cloudIDs[house] = id
+  end
+  return id or nil
 end
 
 -- The cloud data (ns.AHData[id]) of an auction house key (default: the current one) and its
