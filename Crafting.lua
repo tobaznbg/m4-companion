@@ -105,9 +105,32 @@ end
 
 -- All recipes of one profession (Data_Recipes.lua) that make an item, priced via ns.Item; learned
 -- state and skill from charKey's scan (default: the own character).
+-- Recipes of a gathering profession that also crafts (Mining: smelting), which the Blizzard API
+-- data (Data_Recipes.lua) leaves out: built once from the skill data (Data_Skill.lua) in the
+-- shape of ns.RecipeData. professionID -> category name of those recipes.
+local SKILL_RECIPES = { [186] = "Verhüttung" }
+local skillRecipeData = {}
+local function recipeDataOf(professionID)
+  local data = ns.RecipeData and ns.RecipeData[professionID]
+  if data or not SKILL_RECIPES[professionID] then return data end
+  data = skillRecipeData[professionID]
+  if data == nil then
+    local skill = ns.SkillData and ns.SkillData[professionID]
+    data = false
+    if skill and skill.recipes then
+      data = { name = skill.name, cats = { SKILL_RECIPES[professionID] }, recipes = {} }
+      for spell, d in pairs(skill.recipes) do
+        if d.out then data.recipes[spell] = { d.name, d.out, d.qty or 1, d.r or {}, 1 } end
+      end
+    end
+    skillRecipeData[professionID] = data
+  end
+  return data or nil
+end
+
 local function rows(filter, professionID, charKey)
   local list = {}
-  local data = ns.RecipeData and ns.RecipeData[professionID]
+  local data = recipeDataOf(professionID)
   if not data then return list end
   local mine = ownScans(charKey)[professionID]
   for rid, rec in pairs(data.recipes) do
@@ -162,7 +185,7 @@ function ns.CraftedBy(itemID)
   for pid, mine in pairs(ownScans()) do
     local known = mine.byItem[itemID]
     if known and known.r.learned then
-      local data = ns.RecipeData and ns.RecipeData[pid]
+      local data = recipeDataOf(pid)
       return data and data.name or mine.scan.name
     end
   end
@@ -175,7 +198,7 @@ function ns.CraftingCost(itemID)
   for pid, mine in pairs(ownScans()) do
     local known = mine.byItem[itemID]
     if known and known.r.learned then
-      local data = ns.RecipeData and ns.RecipeData[pid]
+      local data = recipeDataOf(pid)
       for _, rec in pairs(data and data.recipes or {}) do
         if rec[2] == itemID then
           local cost = ns.Item.MaterialCost(rec[4])
@@ -901,6 +924,13 @@ local function productEntries(pid)
       if e.kind == "fish" then
         local entry = gatherEntry(pid, e.itemID)
         e.catName, e.catOrder = (entry and entry[2] == 2) and "Schwärme und Treibgut" or "Fische", (entry and entry[2] == 2) and 0 or 1
+      end
+    end
+    -- what the gathering profession also makes (Mining: the bars), as its own category on top
+    if SKILL_RECIPES[pid] then
+      for _, e in ipairs(rows(key == "learned" and "learned" or "all", pid, (knowerOf(pid)))) do
+        e.catName, e.catOrder = SKILL_RECIPES[pid], 1000
+        list[#list + 1] = e
       end
     end
   else
