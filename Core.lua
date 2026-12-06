@@ -51,8 +51,9 @@ end
 
 function ns.On(event, fn)
   if not handlers[event] then
+    -- an event this client does not know (TRADE_SKILL_UPDATE on Forever) is skipped instead of breaking the file
+    if not pcall(frame.RegisterEvent, frame, event) then return end
     handlers[event] = {}
-    frame:RegisterEvent(event)
   end
   table.insert(handlers[event], { fn = fn, name = event .. " " .. registeredAt() })
 end

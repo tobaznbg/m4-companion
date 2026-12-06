@@ -939,6 +939,7 @@ end
 -- The cooldowns are stored on login and after every craft (for the knower seen from twinks).
 ns.On("PLAYER_ENTERING_WORLD", function() if C_Timer then C_Timer.After(3, storeCooldowns) end end)
 ns.On("TRADE_SKILL_UPDATE", storeCooldowns)
+ns.On("TRADE_SKILL_LIST_UPDATE", storeCooldowns)
 
 -- Bags change (bought, crafted, taken from the bank): the card's stock follows, the plan stays,
 -- the cooldown entries show their state anew (crafting Mooncloth starts its cooldown).
