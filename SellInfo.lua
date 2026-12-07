@@ -262,7 +262,19 @@ local function onRowFilled(list, fn)
   -- so the hook after AddRow sees every cell at its column index.
   local builder = rawget(list, "tableBuilder")
   if type(builder) == "table" and type(builder.AddRow) == "function" then
-    hooksecurefunc(builder, "AddRow", function(_, row) ns.Safe(fn, row) end)
+    hooksecurefunc(builder, "AddRow", function(_, row)
+      -- a cell without Populate (a template this client builds without the table cell mixin) would
+      -- break every refresh of the row in Blizzard's TableBuilder ("attempt to call a nil value"): it
+      -- gets an empty one, our cells are filled by fn anyway
+      local cells = rawget(row, "cells")
+      for i, cell in ipairs(type(cells) == "table" and cells or {}) do
+        if type(cell) == "table" and cell.Populate == nil then
+          cell.Populate = function() end
+          if ns.db then ns.db.columnsTrace = ns.db.columnsTrace or {}; ns.db.columnsTrace.noPopulate = i end
+        end
+      end
+      ns.Safe(fn, row)
+    end)
   end
   if list.RefreshScrollFrame then
     hooksecurefunc(list, "RefreshScrollFrame", function() forEachRow(list, function(row) ns.Safe(fn, row) end) end)
