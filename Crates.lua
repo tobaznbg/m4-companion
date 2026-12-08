@@ -228,6 +228,12 @@ function Crates.AddLines(tooltip, itemID)
       tooltip:AddDoubleLine(label, right, 1, 1, 1, 1, 1, 1)
     end
   end
+  -- a writ: on which continent it is turned in (learned, see the end of this file)
+  local spot = Crates.Spot and Crates.Spot(itemID)
+  if spot then
+    local where = (Crates.CONTINENTS[spot.cont or ""] or "?") .. (spot.zone and (" – " .. spot.zone) or "")
+    tooltip:AddDoubleLine(C .. "Abgabe", (spot.npc and (spot.npc .. ", ") or "") .. where, 0.7, 0.7, 0.7, 1, 1, 1)
+  end
   local f = frameFor(tooltip)
   f:Hide()
   local left = bestLine and tname and _G[tname .. "TextLeft" .. bestLine]
@@ -301,6 +307,7 @@ local function entry(itemID, name)
   if writ then
     e.rank = writRank(e.list and e.list[1] and e.list[1].id)
     e.rep = WRIT_REP[e.rank or ""] or 0
+    e.spot = Crates.Spot(itemID)
   else
     for _, r in ipairs(CRATE_RANKS) do
       if name:find(r[1], 1, true) then e.rank, e.favor = r[2], r[3] end
@@ -340,4 +347,91 @@ if ns.On then
       ns.Safe(Crates.OnChange)
     end)
   end)
+end
+
+-- Turn-in continent of the writs --------------------------------------------------------------------
+-- Every writ goes to its own customer somewhere in the world (not to a camp). Known in advance for
+-- the best ones (Data_Writs.lua, ns.WritSpots, from the guides); besides, the addon learns it (ns.db.writSpots[writ itemID] = { cont, zone, npc, x, y, map, t, from }):
+--   - when a writ quest is accepted: the quest's waypoint (C_QuestLog.GetNextWaypoint), if the
+--     client gives one (from = "quest");
+--   - at the turn-in (reward window): where the player stands and the NPC (from = "turnin",
+--     wins over the waypoint: it is what really happened).
+-- cont: "K" Kalimdor, "O" Östliche Königreiche. x, y: map coordinates in per cent.
+local CONTINENT_IDS = { [1414] = "K", [1415] = "O" } -- uiMapIDs of Kalimdor / Eastern Kingdoms
+local CONTINENT_NAMES = { Kalimdor = "K", ["Östliche Königreiche"] = "O", ["Eastern Kingdoms"] = "O" }
+Crates.CONTINENTS = { K = "Kalimdor", O = "Östliche Königreiche" }
+
+-- The continent of a map (walking up its parents), "K" / "O" or nil.
+local function continentOf(mapID)
+  if not (C_Map and C_Map.GetMapInfo) then return nil end
+  for _ = 1, 10 do
+    if not mapID or mapID == 0 then return nil end
+    if CONTINENT_IDS[mapID] then return CONTINENT_IDS[mapID] end
+    local info = C_Map.GetMapInfo(mapID)
+    if not info then return nil end
+    if CONTINENT_NAMES[info.name] then return CONTINENT_NAMES[info.name] end
+    mapID = info.parentMapID
+  end
+end
+Crates.ContinentOf = continentOf
+
+-- Where a writ (item ID) is turned in: { cont, zone, npc, x, y, ... } or nil.
+function Crates.Spot(itemID)
+  local learned = ns.db and ns.db.writSpots and ns.db.writSpots[itemID]
+  return learned or (ns.WritSpots and ns.WritSpots[itemID]) or nil
+end
+
+local function pct(v) return v and math.floor(v * 1000 + 0.5) / 10 or nil end
+
+local function keep(itemID, spot)
+  ns.db.writSpots = ns.db.writSpots or {}
+  ns.db.writSpots[itemID] = spot
+  Crates.Invalidate()
+end
+
+-- A writ quest was accepted: its waypoint, if the client knows one (never over a turn-in).
+local function learnFromQuest(...)
+  local questID
+  for i = 1, select("#", ...) do
+    local v = select(i, ...)
+    if type(v) == "number" then questID = v end -- (questID) or (logIndex, questID)
+  end
+  if not questID or not C_QuestLog then return end
+  local title = C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(questID)
+  if not (title and title:match(WRIT)) then return end
+  local itemID = idOf(title)
+  if not itemID then return end
+  local old = Crates.Spot(itemID)
+  if old and old.from == "turnin" then return end
+  local mapID, x, y
+  if C_QuestLog.GetNextWaypoint then mapID, x, y = C_QuestLog.GetNextWaypoint(questID) end
+  local cont = continentOf(mapID)
+  if not cont then return end
+  local info = C_Map.GetMapInfo(mapID)
+  keep(itemID, { cont = cont, zone = info and info.name or nil, x = pct(x), y = pct(y), map = mapID,
+    t = time(), from = "quest" })
+end
+
+-- A writ quest's reward window is open: keep where it is turned in. The quest bears the writ's
+-- name ("Handwerksverfügung: X"), so the writ item is found by name.
+local function learnFromTurnIn()
+  local title = GetTitleText and GetTitleText()
+  if not (title and title:match(WRIT)) then return end
+  local itemID = idOf(title)
+  if not itemID then return end
+  local mapID = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  local pos = mapID and C_Map.GetPlayerMapPosition and C_Map.GetPlayerMapPosition(mapID, "player")
+  local x, y
+  if pos then x, y = pos:GetXY() end
+  local info = mapID and C_Map.GetMapInfo(mapID)
+  keep(itemID, {
+    cont = continentOf(mapID),
+    zone = (GetZoneText and GetZoneText() ~= "" and GetZoneText()) or (info and info.name) or nil,
+    npc = UnitName and UnitName("npc") or nil,
+    x = pct(x), y = pct(y), map = mapID, t = time(), from = "turnin",
+  })
+end
+if ns.On then
+  ns.On("QUEST_ACCEPTED", function(_, ...) learnFromQuest(...) end)
+  ns.On("QUEST_COMPLETE", function() learnFromTurnIn() end)
 end

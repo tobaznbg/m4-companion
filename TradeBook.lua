@@ -1530,6 +1530,8 @@ local function buildCrates(page, w)
       .. "Stoffe/Barren/Bauteile doppelt; eine grüne Kiste gibt nochmal das Doppelte (vorher nicht bekannt).", 1, 1, 1, true)
     GameTooltip:AddLine("Ruf: Verfügungen – Geselle 75, Experte 125, Fachmann 200. Der Rang ist geschätzt aus der Stufe "
       .. "des Rezepts (unter 150 Geselle, unter 225 Experte), gerechnet für 1 Stück.", 1, 1, 1, true)
+    GameTooltip:AddLine("Abgabe: Kontinent der Verfügung – gelernt, sobald du sie annimmst (Questziel) oder abgibst. "
+      .. "Bis dahin „noch unbekannt“; bei Kalimdor / Östl. Königreiche nach Zone gruppiert.", 1, 1, 1, true)
     GameTooltip:AddLine("Kisten geben keinen Ruf, Verfügungen keine Marken. Werte laut WoW-Forever-Guides (Nov 2026).", 0.7, 0.7, 0.7, true)
     GameTooltip:Show()
   end)
@@ -1538,9 +1540,36 @@ local function buildCrates(page, w)
   local setCrates = scrollTable(cc, { { "Kiste", 24, "LEFT", 300 },
     { "Kiste (AH)", 372, "RIGHT" }, { "Paket", 446, "RIGHT" }, { "Gesamt", 520, "RIGHT" },
     { "Marken", 568, "RIGHT" }, { "Marken/g", 626, "RIGHT" } }, -56)
-  local setWrits = scrollTable(wc, { { "Verfügung", 24, "LEFT", 300 },
-    { "Verfügung (AH)", 372, "RIGHT" }, { "Gegenstand", 446, "RIGHT" }, { "Gesamt", 520, "RIGHT" },
-    { "Ruf", 568, "RIGHT" }, { "Ruf/g", 626, "RIGHT" } }, -56)
+  local setWrits = scrollTable(wc, { { "Verfügung", 24, "LEFT", 176 }, { "Abgabe", 204, "LEFT", 126 },
+    { "Verf. (AH)", 400, "RIGHT" }, { "Gegenstand", 470, "RIGHT" }, { "Gesamt", 540, "RIGHT" },
+    { "Ruf", 580, "RIGHT" }, { "Ruf/g", 626, "RIGHT" } }, -56)
+
+  -- the writs by continent: Alle / Kalimdor / Östliche Königreiche (learned at quest accept /
+  -- turn-in, Crates.Spot);
+  -- with a continent chosen they are grouped by zone, so the turn-ins of one trip stand together
+  local FILTERS = { { nil, "Alle" }, { "K", "Kalimdor" }, { "O", "Östl. Königreiche" } }
+  local filterButtons = {}
+  local function filterKey()
+    return ns.db.tradeBook and ns.db.tradeBook.writContinent or nil
+  end
+  local lastF
+  for i = #FILTERS, 1, -1 do
+    local f = FILTERS[i]
+    local okF, b = pcall(CreateFrame, "Button", nil, wc, "UIPanelButtonTemplate")
+    if not okF then b = CreateFrame("Button", nil, wc) end
+    b:SetSize(f[1] == "O" and 118 or (f[1] and 74 or 50), 18)
+    if lastF then b:SetPoint("RIGHT", lastF, "LEFT", -4, 0) else b:SetPoint("TOPRIGHT", wc, "TOPRIGHT", -28, -28) end
+    if GameFontHighlightSmall then b:SetNormalFontObject(GameFontHighlightSmall) end
+    b:SetText(f[2])
+    b.key = f[1]
+    b:SetScript("OnClick", function()
+      ns.db.tradeBook = ns.db.tradeBook or {}
+      ns.db.tradeBook.writContinent = f[1]
+      if page.Refresh then page.Refresh() end
+    end)
+    filterButtons[#filterButtons + 1] = b
+    lastF = b
+  end
 
   local function perGold(value, cost)
     if not (value and value > 0 and cost and cost > 0) then return nil end
@@ -1577,15 +1606,39 @@ local function buildCrates(page, w)
         cash(e.own), cash(e.fill), cash(e.cost), e.favor > 0 and tostring(e.favor) or DASH, num(e.perGold) }
     end
     setCrates(rows)
-    -- writs: the best reputation per gold first, its name green
+    -- writs: the best reputation per gold first, its name green; with a continent chosen only
+    -- its writs, grouped by zone (best per gold first within a zone)
+    local cont = filterKey()
+    for _, b in ipairs(filterButtons) do
+      if b.key == cont then b:LockHighlight() else b:UnlockHighlight() end
+    end
+    local writs = {}
+    for _, e in ipairs(groups.writ) do
+      if not cont or (e.spot and e.spot.cont == cont) then writs[#writs + 1] = e end
+    end
+    if cont then
+      table.sort(writs, function(a, b)
+        local za, zb = a.spot.zone or "", b.spot.zone or ""
+        if za ~= zb then return za < zb end
+        if (a.perGold ~= nil) ~= (b.perGold ~= nil) then return a.perGold ~= nil end
+        if a.perGold and b.perGold and a.perGold ~= b.perGold then return a.perGold > b.perGold end
+        return a.name < b.name
+      end)
+    end
     rows = {}
-    for i, e in ipairs(groups.writ) do
+    local bestGold
+    for _, e in ipairs(writs) do
+      if e.perGold and (not bestGold or e.perGold > bestGold) then bestGold = e.perGold end
+    end
+    for _, e in ipairs(writs) do
       local short = e.name:gsub("^Handwerksverfügung: ", "")
-      local name = (i == 1 and e.perGold) and (GREEN .. short .. "|r") or short
+      local name = (e.perGold and e.perGold == bestGold) and (GREEN .. short .. "|r") or short
       name = name .. MUTED .. "  " .. (e.rank or "Rang ?") .. "|r"
       -- bound on pickup: not in the AH, only made (Crates.lua prices it that way)
-      if e.best and e.best.bop then name = name .. "|cffffb547  gebunden – nur Herstellen|r" end
-      rows[#rows + 1] = { itemID = e.itemID, icon = iconOf(e.itemID) or CRATES_ICON, name,
+      if e.best and e.best.bop then name = name .. "|cffffb547  gebunden|r" end
+      local CONT = { K = "Kalimdor", O = "Östl. Königreiche" }
+      local where = e.spot and CONT[e.spot.cont] or (MUTED .. "noch unbekannt|r")
+      rows[#rows + 1] = { itemID = e.itemID, icon = iconOf(e.itemID) or CRATES_ICON, name, where,
         cash(e.own), cash(e.fill), cash(e.cost), e.rep > 0 and tostring(e.rep) or DASH, num(e.perGold) }
     end
     setWrits(rows)

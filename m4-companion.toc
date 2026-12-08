@@ -66,6 +66,7 @@ UI.lua
 PlannerUI.lua
 AuctionScan.lua
 AuctionProbe.lua
+Data_Writs.lua
 Crates.lua
 Tooltip.lua
 VendorPrices.lua
