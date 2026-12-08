@@ -176,19 +176,16 @@ end
 -- The green frame around the cheapest line (one per tooltip, reused).
 local function frameFor(tooltip)
   if tooltip.m4CrateFrame then return tooltip.m4CrateFrame end
-  local f = CreateFrame("Frame", nil, tooltip, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  if f.SetBackdrop then
-    f:SetBackdrop({ edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
-    f:SetBackdropBorderColor(0.2, 1, 0.35, 0.9)
-  else
-    for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
-      local t = f:CreateTexture(nil, "OVERLAY")
-      t:SetColorTexture(0.2, 1, 0.35, 0.9)
-      if side == "TOP" or side == "BOTTOM" then
-        t:SetPoint(side .. "LEFT"); t:SetPoint(side .. "RIGHT"); t:SetHeight(1)
-      else
-        t:SetPoint("TOP" .. side); t:SetPoint("BOTTOM" .. side); t:SetWidth(1)
-      end
+  -- (four plain textures, no BackdropTemplate: its OnSizeChanged does arithmetic on the size, which is a secret
+  -- value when anchored to a tooltip -> "attempt to perform arithmetic on local 'width'" error)
+  local f = CreateFrame("Frame", nil, tooltip)
+  for _, side in ipairs({ "TOP", "BOTTOM", "LEFT", "RIGHT" }) do
+    local t = f:CreateTexture(nil, "OVERLAY")
+    t:SetColorTexture(0.2, 1, 0.35, 0.9)
+    if side == "TOP" or side == "BOTTOM" then
+      t:SetPoint(side .. "LEFT"); t:SetPoint(side .. "RIGHT"); t:SetHeight(1)
+    else
+      t:SetPoint("TOP" .. side); t:SetPoint("BOTTOM" .. side); t:SetWidth(1)
     end
   end
   f:Hide()
