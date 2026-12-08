@@ -202,6 +202,7 @@ local sentAt = {}
 local function searchAllowed()
   local shared = ns.AHSearch
   if shared and (shared.Busy() or shared.Since() < SEARCH_SPACING) then return false end
+  if shared and shared.SellKeyReady and not shared.SellKeyReady() then return false end
   return GetTime() - lastSearch >= SEARCH_SPACING
 end
 

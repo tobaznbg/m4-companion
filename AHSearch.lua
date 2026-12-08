@@ -39,6 +39,20 @@ local function ready()
   return not api.IsThrottledMessageSystemReady or api.IsThrottledMessageSystemReady()
 end
 
+-- Blizzard's sell frame (an item in the "Verkaufen" slot) answers every ITEM_SEARCH_RESULTS_UPDATED,
+-- whatever item it is for, with GetItemKeyInfo(listDisplayedItemKey).isPet - no nil check, so a search
+-- answer while that key's info is not cached yet is a Lua error in Blizzard_AuctionHouseItemSellFrame.lua:189.
+-- Own and sniper searches wait until it is cached (the call itself asks the server for it).
+function AHSearch.SellKeyReady()
+  local ah = AuctionHouseFrame
+  local sf = type(ah) == "table" and rawget(ah, "ItemSellFrame")
+  if type(sf) ~= "table" or not api.GetItemKeyInfo then return true end
+  local key = rawget(sf, "listDisplayedItemKey")
+  if not key or rawget(sf, "itemLocation") == nil then return true end
+  local ok, info = pcall(api.GetItemKeyInfo, key)
+  return not ok or info ~= nil
+end
+
 function AHSearch.IsOpen()
   if open then return true end
   local ah = AuctionHouseFrame
@@ -204,7 +218,7 @@ pump = function()
   local itemID = queue[1]
   if not itemID then return end
   local fish = ns.FishItem and ns.FishItem()
-  if not ready() or AHSearch.Since() < (fish and FISH_SPACING or SPACING) then return schedule(fish and 0.1 or 0.25) end
+  if not ready() or not AHSearch.SellKeyReady() or AHSearch.Since() < (fish and FISH_SPACING or SPACING) then return schedule(fish and 0.1 or 0.25) end
   table.remove(queue, 1)
   local e = entries[itemID]
   if e then send(e) else schedule(0.1) end

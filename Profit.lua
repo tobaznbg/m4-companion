@@ -721,8 +721,9 @@ function Profit.Transit()
 end
 
 local function heldCounts(household)
-  -- bags, bank (once seen) and running auctions of every character of the household; nil when a
-  -- character's bank was never opened (then nothing is capped)
+  -- bags, bank (once seen) and running auctions of every character of the household; nil only when
+  -- this character's bags were never scanned. A bank never opened counts as empty (08.12.2026: a
+  -- new alt without a bank visit switched the whole cap off, sold-off crafts stayed in the stock)
   local keys = ns.Ledger and ns.Ledger.Household and ns.Ledger.Household() or { ns.CharKey and ns.CharKey() }
   -- one chosen character: only what is known of it (bags, bank once seen, auctions), never the
   -- uncapped household pools
@@ -732,7 +733,7 @@ local function heldCounts(household)
   for _, key in ipairs(keys) do
     local inv = key and ns.db and ns.db.inventory and ns.db.inventory[key]
     if inv then
-      if not (inv.bagsT and inv.bankT) and not single then return nil end
+      if not inv.bagsT and not single then return nil end
       for _, part in ipairs({ inv.bags or {}, inv.bank or {} }) do
         for id, entry in pairs(part) do held[id] = (held[id] or 0) + (entry.n or 0) end
       end
@@ -747,7 +748,7 @@ local function heldCounts(household)
   if single then return held end
   local me = ns.CharKey and ns.CharKey()
   local inv = me and ns.db.inventory and ns.db.inventory[me]
-  if not (inv and inv.bagsT and inv.bankT) then return nil end
+  if not (inv and inv.bagsT) then return nil end
   return held
 end
 Profit.HeldCounts = heldCounts
